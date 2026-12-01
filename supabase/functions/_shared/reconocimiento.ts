@@ -16,8 +16,16 @@ export type VideoDeReconocimiento = { id: string; actor_id: string | null; minia
 
 const PATRON_RUTA: Record<Carpeta, RegExp> = {
   caras: /^caras\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/,
-  miniaturas: /^miniaturas\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/,
+  // miniaturas/respaldo/…: miniatura de respaldo (foto de perfil) de un video cuyo fotograma no se pudo sacar.
+  miniaturas: /^miniaturas\/(respaldo\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/,
 };
+
+export const CARPETA_RESPALDO = "miniaturas/respaldo/";
+
+/** true si la miniatura es de respaldo (no es el fotograma del video). */
+export function esRespaldo(ruta: string | null): boolean {
+  return typeof ruta === "string" && ruta.startsWith(CARPETA_RESPALDO);
+}
 
 /** Ruta del bucket con el formato que genera el servidor, o null. */
 export function rutaValida(carpeta: Carpeta, ruta: unknown): string | null {
@@ -74,9 +82,10 @@ export class AlmacenDeReconocimiento {
     this.#servicio = servicio;
   }
 
-  /** Sube la imagen con una ruta nueva generada aquí y la devuelve. */
-  async subir(carpeta: Carpeta, imagen: Imagen): Promise<string> {
-    const ruta = `${carpeta}/${crypto.randomUUID()}.${imagen.ext}`;
+  /** Sube la imagen con una ruta nueva generada aquí y la devuelve. respaldo: solo para miniaturas de respaldo. */
+  async subir(carpeta: Carpeta, imagen: Imagen, { respaldo = false } = {}): Promise<string> {
+    if (respaldo && carpeta !== "miniaturas") throw new ErrorControlado("respaldo_fuera_de_miniaturas");
+    const ruta = `${respaldo ? CARPETA_RESPALDO.slice(0, -1) : carpeta}/${crypto.randomUUID()}.${imagen.ext}`;
     await this.#servicio.subirObjeto(BUCKET_RECONOCIMIENTO, ruta, imagen.bytes, imagen.tipo);
     return ruta;
   }

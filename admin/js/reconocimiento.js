@@ -55,6 +55,13 @@ class ClienteReconocimiento {
     return { miniatura: datos.miniatura, actor: datos.actor };
   }
 
+  /** Miniatura de respaldo (foto de perfil) de un video sin miniatura cuyo fotograma no se pudo sacar. */
+  async respaldarMiniatura(videoId, imagen) {
+    const datos = await this.#invocar("respaldar_miniatura", { video_id: videoId, imagen });
+    if (datos?.ok !== true) throw new ErrorPanel("El servidor no confirmó la miniatura de respaldo.");
+    return datos.miniatura;
+  }
+
   /** Map(video_id → { origen, tipo }) de los videos ya clasificados. */
   async listarClasificacion() {
     const datos = await this.#invocar("listar_clasificacion");
@@ -92,8 +99,9 @@ class CodificadorJpeg {
 
 /**
  * Controles de reconocimiento de cada fila de "Administrar videos": número permanente ("N.º 7"), la miniatura
- * generada desde el video y el origen y el tipo (ControlesDeClasificacion). El actor no se ve ni se elige: es
- * interno y lo crean la subida o "Preparar videos".
+ * generada desde el video (o la etiqueta "miniatura de respaldo" si salió de la foto de perfil) y el origen y
+ * el tipo (ControlesDeClasificacion). El actor no se ve ni se elige: es interno y lo crean la subida o la
+ * preparación automática de "Administrar videos".
  */
 class ControlesDeReconocimiento {
   #clasificacion;
@@ -110,11 +118,6 @@ class ControlesDeReconocimiento {
     this.#miniaturas = miniaturas;
   }
 
-  /** true si al video le falta la miniatura o el actor interno. */
-  static faltaPreparar(video) {
-    return !video.miniatura_ruta || !video.actor_id;
-  }
-
   conectar(fila, video) {
     const numero = fila.querySelector("[data-numero]");
     numero.textContent = Number.isInteger(video.numero_video) ? `N.º ${video.numero_video}` : "N.º —";
@@ -124,6 +127,7 @@ class ControlesDeReconocimiento {
     caja.hidden = !url;
     previa.alt = `Miniatura de «${video.titulo}»`;
     if (url) previa.src = url;
+    fila.querySelector("[data-respaldo]").hidden = !ServicioDeMiniaturas.esRespaldo(video);
     this.#clasificacion.conectar(fila, video);
   }
 }

@@ -235,12 +235,11 @@ class PestanaAdministrar {
   #botonDeshacer = document.getElementById("editar-deshacer");
   #botonVolver = document.getElementById("editar-volver");
   #botonRecargar = document.getElementById("admin-recargar");
-  #botonPreparar = document.getElementById("admin-preparar");
   #video = document.getElementById("editar-video");
 
   /**
    * reconocimiento: ControlesDeReconocimiento (miniatura y clasificación por video, vía admin-reconocimiento).
-   * miniaturas: ServicioDeMiniaturas, para preparar los videos sin miniatura o sin actor interno.
+   * miniaturas: ServicioDeMiniaturas: al cargar la lista completa solo la miniatura y el actor interno que falten.
    */
   constructor(repo, dialogos, reconocimiento, miniaturas) {
     this.#repo = repo;
@@ -256,7 +255,6 @@ class PestanaAdministrar {
     this.#botonDeshacer.addEventListener("click", () => { this.#form.restaurar(); PanelFormato.mensaje(this.#mensajeEditar, ""); });
     this.#botonVolver.addEventListener("click", () => this.#volver());
     this.#botonRecargar.addEventListener("click", () => this.#cargar());
-    this.#botonPreparar.addEventListener("click", () => this.#prepararVideos());
     // La vista previa usa una URL firmada de 10 minutos: si caduca, se pide otra una vez.
     this.#video.addEventListener("error", () => {
       const video = this.#editando;
@@ -277,15 +275,18 @@ class PestanaAdministrar {
     if (this.#desactualizada && !this.#editando) await this.#cargar();
   }
 
-  async #cargar() {
+  /** completar: después de pintar la lista, prepara solos los videos pendientes (ver #completarPendientes). */
+  async #cargar({ completar = true } = {}) {
     PanelFormato.mensaje(this.#mensajeLista, "Cargando videos…");
     this.#botonRecargar.disabled = true;
+    let listo = false;
     try {
       this.#videos = await this.#repo.listar();
       PanelFormato.mensaje(this.#mensajeLista, "");
       try {
         await this.#reconocimiento.cargar();
         this.#desactualizada = false;
+        listo = true;
       } catch (e) {
         PanelFormato.mensaje(this.#mensajeLista,
           `No se cargaron las miniaturas ni la clasificación. ${PanelFormato.errorVisible(e, "Intenta recargar.")}`, "error");
@@ -296,6 +297,7 @@ class PestanaAdministrar {
     } finally {
       this.#botonRecargar.disabled = false;
     }
+    if (listo && completar) await this.#completarPendientes();
   }
 
   async #render() {
@@ -335,40 +337,46 @@ class PestanaAdministrar {
   }
 
   /**
-   * De uno en uno, a cada video sin miniatura o sin actor interno le saca el fotograma desde Storage y
-   * completa lo que falte (nunca reemplaza lo que ya existe). Al final recarga la lista.
+   * Sin pulsar nada: a cada video sin miniatura, con miniatura de respaldo o sin actor interno le intenta sacar
+   * el fotograma del segundo 1 desde Storage, de uno en uno. Si el navegador no puede abrir el video y no tiene
+   * miniatura, usa su foto de perfil como respaldo (marcada en la lista). Nunca toca lo que ya está bien. Al
+   * final recarga la lista sin volver a intentarlo y dice qué pasó con cada uno.
    */
-  async #prepararVideos() {
+  async #completarPendientes() {
     if (this.#ocupado) return;
-    const pendientes = this.#videos.filter((v) => ControlesDeReconocimiento.faltaPreparar(v));
-    if (!pendientes.length) {
-      PanelFormato.mensaje(this.#mensajeLista, "Todos los videos ya tienen fotograma y actor interno.", "exito");
-      return;
-    }
+    const pendientes = this.#videos.filter((v) => ServicioDeMiniaturas.pendiente(v));
+    if (!pendientes.length) return;
     this.#ocupado = true;
-    this.#botonPreparar.disabled = true;
     this.#botonRecargar.disabled = true;
-    const fallidos = [];
+    const resultado = { fotograma: [], respaldo: [], sin_fotograma: [], error: [] };
     let ultimoError = null;
     try {
       for (const [i, video] of pendientes.entries()) {
-        PanelFormato.mensaje(this.#mensajeLista, `Preparando videos… ${i + 1} de ${pendientes.length}`);
+        PanelFormato.mensaje(this.#mensajeLista, `Preparando miniaturas… ${i + 1} de ${pendientes.length}`);
         try {
-          await this.#miniaturas.prepararDesdeStorage(video);
+          resultado[await this.#miniaturas.completar(video)].push(video);
         } catch (e) {
-          fallidos.push(video.titulo);
+          resultado.error.push(video);
           ultimoError = e;
         }
       }
     } finally {
       this.#ocupado = false;
-      this.#botonPreparar.disabled = false;
+      this.#botonRecargar.disabled = false;
     }
-    await this.#cargar();
-    const hechos = pendientes.length - fallidos.length;
-    PanelFormato.mensaje(this.#mensajeLista, fallidos.length
-      ? `Se prepararon ${hechos} de ${pendientes.length}. Faltan: ${fallidos.map((t) => `«${t}»`).join(", ")}. ${PanelFormato.errorVisible(ultimoError, "")}`
-      : `Se prepararon ${hechos} video(s).`, fallidos.length ? "error" : "exito");
+    if (resultado.fotograma.length || resultado.respaldo.length) await this.#cargar({ completar: false });
+    PanelFormato.mensaje(this.#mensajeLista, PestanaAdministrar.#resumen(resultado, ultimoError),
+      resultado.error.length || resultado.respaldo.length || resultado.sin_fotograma.length ? "error" : "exito");
+  }
+
+  static #resumen({ fotograma, respaldo, sin_fotograma: sinFotograma, error }, ultimoError) {
+    const nombres = (lista) => lista.map((v) => (Number.isInteger(v.numero_video) ? `N.º ${v.numero_video}` : `«${v.titulo}»`)).join(", ");
+    const partes = [];
+    if (fotograma.length) partes.push(`Fotograma generado: ${nombres(fotograma)}.`);
+    if (respaldo.length) partes.push(`Con miniatura de respaldo (el navegador no pudo abrir el video): ${nombres(respaldo)}.`);
+    if (sinFotograma.length) partes.push(`Sin fotograma todavía (conservan su miniatura actual): ${nombres(sinFotograma)}.`);
+    if (error.length) partes.push(`No se pudieron preparar: ${nombres(error)}. ${PanelFormato.errorVisible(ultimoError, "")}`.trim());
+    return partes.join(" ");
   }
 
   async #alternarPublicacion(video, boton) {

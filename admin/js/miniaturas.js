@@ -10,7 +10,15 @@
  * Fuentes: el archivo local recién elegido (URL blob:, nunca contamina el lienzo) o la URL firmada del bucket
  * privado "videos" con crossOrigin="anonymous". Storage responde con Access-Control-Allow-Origin, así que el
  * lienzo queda legible; si no lo hiciera, toBlob lanza SecurityError y se informa sin subir nada.
+ *
+ * Respaldo: si el navegador no puede abrir el video (ErrorDeCaptura), la miniatura sale de la foto de perfil
+ * del video (bucket público "imagenes"), con el mismo tamaño, recorte y calidad, y se guarda aparte
+ * (miniaturas/respaldo/) para que el panel la marque. Nunca se usa como cara del actor interno.
  */
+
+/** El navegador no pudo abrir el video o leer su fotograma (no es una falla del servidor). */
+class ErrorDeCaptura extends ErrorPanel {}
+
 class GeneradorDeMiniatura {
   static ANCHO = 360;
   static ALTO = 640;
@@ -33,6 +41,19 @@ class GeneradorDeMiniatura {
     return await this.#capturar(url, true);
   }
 
+  /** { base64, vista } desde una imagen pública (la foto de perfil), con el mismo tamaño y recorte. */
+  async desdeImagen(url) {
+    const imagen = new Image();
+    imagen.crossOrigin = "anonymous";
+    imagen.src = url;
+    try {
+      await imagen.decode();
+    } catch {
+      throw new ErrorPanel("No se pudo abrir la foto de perfil para la miniatura de respaldo.");
+    }
+    return await this.#codificar(this.#dibujar(imagen, imagen.naturalWidth, imagen.naturalHeight), "la foto de perfil");
+  }
+
   liberar(vista) { CodificadorJpeg.liberar(vista); }
 
   /** Instante a capturar: SEGUNDO, o la mitad del video si dura menos (siempre la misma regla). */
@@ -53,19 +74,11 @@ class GeneradorDeMiniatura {
       await this.#esperar(video, "seeked", () => { video.currentTime = objetivo; });
       // Si el servidor no permite saltar dentro del video, se quedaría en otro fotograma: mejor no guardar nada.
       if (Math.abs(video.currentTime - objetivo) > GeneradorDeMiniatura.TOLERANCIA_S) {
-        throw new ErrorPanel("No se pudo llevar el video al instante de la miniatura.");
+        throw new ErrorDeCaptura("No se pudo llevar el video al instante de la miniatura.");
       }
       await this.#fotogramaListo(video);
-      if (!video.videoWidth || !video.videoHeight) throw new ErrorPanel("El navegador no pudo leer la imagen del video.");
-      const lienzo = this.#dibujar(video);
-      try {
-        return await CodificadorJpeg.codificar(lienzo);
-      } catch (e) {
-        if (e?.name === "SecurityError") {
-          throw new ErrorPanel("Storage no permitió leer el video desde el panel (CORS): no se generó la miniatura.");
-        }
-        throw e;
-      }
+      if (!video.videoWidth || !video.videoHeight) throw new ErrorDeCaptura("El navegador no pudo leer la imagen del video.");
+      return await this.#codificar(this.#dibujar(video, video.videoWidth, video.videoHeight), "el video");
     } finally {
       video.removeAttribute("src");
       video.load();
@@ -81,8 +94,21 @@ class GeneradorDeMiniatura {
     });
   }
 
+  /** JPEG del lienzo; si el lienzo quedó contaminado (CORS), lo dice sin subir nada. */
+  async #codificar(lienzo, origen) {
+    try {
+      return await CodificadorJpeg.codificar(lienzo);
+    } catch (e) {
+      if (e?.name === "SecurityError") {
+        const Clase = origen === "el video" ? ErrorDeCaptura : ErrorPanel;
+        throw new Clase(`Storage no permitió leer ${origen} desde el panel (CORS): no se generó la miniatura.`);
+      }
+      throw e;
+    }
+  }
+
   /** Recorte al centro (como object-fit: cover) sobre fondo negro. */
-  #dibujar(video) {
+  #dibujar(fuente, anchoFuente, altoFuente) {
     const { ANCHO, ALTO } = GeneradorDeMiniatura;
     const lienzo = document.createElement("canvas");
     lienzo.width = ANCHO;
@@ -90,11 +116,11 @@ class GeneradorDeMiniatura {
     const ctx = lienzo.getContext("2d");
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, ANCHO, ALTO);
-    const escala = Math.max(ANCHO / video.videoWidth, ALTO / video.videoHeight);
-    const ancho = video.videoWidth * escala;
-    const alto = video.videoHeight * escala;
+    const escala = Math.max(ANCHO / anchoFuente, ALTO / altoFuente);
+    const ancho = anchoFuente * escala;
+    const alto = altoFuente * escala;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(video, (ANCHO - ancho) / 2, (ALTO - alto) / 2, ancho, alto);
+    ctx.drawImage(fuente, (ANCHO - ancho) / 2, (ALTO - alto) / 2, ancho, alto);
     return lienzo;
   }
 
@@ -109,11 +135,11 @@ class GeneradorDeMiniatura {
       const listo = () => { limpiar(); resolver(); };
       const fallo = () => {
         limpiar();
-        rechazar(new ErrorPanel(video.crossOrigin
+        rechazar(new ErrorDeCaptura(video.crossOrigin
           ? "No se pudo abrir el video desde Storage para sacar la miniatura (permiso CORS o enlace vencido)."
           : "El navegador no pudo abrir el video para sacar la miniatura."));
       };
-      const reloj = setTimeout(() => { limpiar(); rechazar(new ErrorPanel("El video tardó demasiado en cargar para sacar la miniatura.")); },
+      const reloj = setTimeout(() => { limpiar(); rechazar(new ErrorDeCaptura("El video tardó demasiado en cargar para sacar la miniatura.")); },
         GeneradorDeMiniatura.ESPERA_MS);
       video.addEventListener(evento, listo, { once: true });
       video.addEventListener("error", fallo, { once: true });
@@ -123,25 +149,38 @@ class GeneradorDeMiniatura {
 }
 
 /**
- * Prepara un video ya registrado: con su fotograma completa la miniatura y el actor interno que le falten
- * (acción preparar_video). La misma imagen sirve de miniatura y de cara del actor.
+ * Completa la miniatura y el actor interno de los videos ya registrados. Primero el fotograma (acción
+ * preparar_video, que también reemplaza una miniatura de respaldo); si el navegador no puede abrir el video y
+ * este no tiene miniatura, usa la foto de perfil como respaldo (acción respaldar_miniatura, sin actor).
  */
 class ServicioDeMiniaturas {
+  /** Prefijo de miniatura_ruta de las miniaturas de respaldo (el mismo que usa el servidor). */
+  static PREFIJO_RESPALDO = "miniaturas/respaldo/";
+
   #generador;
   #cliente;
   #repo;
 
-  /** cliente: ClienteReconocimiento; repo: VideoRepositorio (URL firmada del video). */
+  /** cliente: ClienteReconocimiento; repo: VideoRepositorio (URL firmada del video y URL de la foto). */
   constructor(generador, cliente, repo) {
     this.#generador = generador;
     this.#cliente = cliente;
     this.#repo = repo;
   }
 
+  static esRespaldo(video) {
+    return typeof video.miniatura_ruta === "string" && video.miniatura_ruta.startsWith(ServicioDeMiniaturas.PREFIJO_RESPALDO);
+  }
+
+  /** Hay que intentarlo: sin miniatura, con miniatura de respaldo o sin actor interno. */
+  static pendiente(video) {
+    return !video.miniatura_ruta || !video.actor_id || ServicioDeMiniaturas.esRespaldo(video);
+  }
+
   /** Captura sin subir (para hacerla antes de subir el video y no dejarlo a medias). */
   capturarDeArchivo(archivo) { return this.#generador.desdeArchivo(archivo); }
 
-  /** Guarda una captura ya hecha. Devuelve { miniatura, actor } ("creada"/"creado" o "existente"). */
+  /** Guarda una captura ya hecha del video. Devuelve { miniatura, actor }. */
   async preparar(videoId, captura) {
     try {
       return await this.#cliente.prepararVideo(videoId, captura.base64);
@@ -150,9 +189,34 @@ class ServicioDeMiniaturas {
     }
   }
 
-  /** Genera el fotograma desde Storage y prepara el video. */
-  async prepararDesdeStorage(video) {
+  /**
+   * Intenta el fotograma desde Storage; si el navegador no puede abrir el video y no hay miniatura, pone la de
+   * respaldo. Devuelve "fotograma", "respaldo" o "sin_fotograma" (ya tenía miniatura: se conserva como está).
+   * Lanza si falla el servidor o si tampoco hay foto de perfil utilizable.
+   */
+  async completar(video) {
     const url = await this.#repo.urlVideo(video.ruta_archivo);
-    return await this.preparar(video.id, await this.#generador.desdeUrl(url));
+    let captura;
+    try {
+      captura = await this.#generador.desdeUrl(url);
+    } catch (e) {
+      if (!(e instanceof ErrorDeCaptura)) throw e;
+      if (video.miniatura_ruta) return "sin_fotograma";
+      await this.#respaldar(video);
+      return "respaldo";
+    }
+    await this.preparar(video.id, captura);
+    return "fotograma";
+  }
+
+  async #respaldar(video) {
+    const urlFoto = this.#repo.urlImagen(video.foto_perfil_ruta);
+    if (!urlFoto) throw new ErrorPanel("El video no se pudo abrir y no tiene foto de perfil para la miniatura de respaldo.");
+    const captura = await this.#generador.desdeImagen(urlFoto);
+    try {
+      await this.#cliente.respaldarMiniatura(video.id, captura.base64);
+    } finally {
+      this.#generador.liberar(captura.vista);
+    }
   }
 }

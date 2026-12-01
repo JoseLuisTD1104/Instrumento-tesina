@@ -136,5 +136,30 @@ await prueba("rechaza imagen no válida, video inexistente, campos de más y a q
   assert.equal(subidos.length, 0);
 });
 
+await prueba("respaldo: video sin miniatura recibe miniaturas/respaldo/ y no se crea actor", async () => {
+  const r = await pedir({ accion: "respaldar_miniatura", video_id: V_NUEVO, imagen: JPEG });
+  assert.deepEqual(r, { estado: 200, cuerpo: { ok: true, miniatura: "creada" } });
+  assert.match(String(videos[0].miniatura_ruta), /^miniaturas\/respaldo\/[0-9a-f-]{36}\.jpg$/);
+  assert.equal(videos[0].actor_id, null);
+  assert.equal(actores.length, 0);
+});
+
+await prueba("respaldo: nunca pisa una miniatura existente", async () => {
+  const r = await pedir({ accion: "respaldar_miniatura", video_id: V_LISTO, imagen: JPEG });
+  assert.deepEqual(r.cuerpo, { ok: true, miniatura: "existente" });
+  assert.equal(videos[1].miniatura_ruta, M_EXISTENTE);
+  assert.equal(subidos.length, 0);
+});
+
+await prueba("el fotograma reemplaza la miniatura de respaldo, borra la anterior y crea el actor que falta", async () => {
+  await pedir({ accion: "respaldar_miniatura", video_id: V_NUEVO, imagen: JPEG });
+  const respaldo = String(videos[0].miniatura_ruta);
+  const r = await pedir({ accion: "preparar_video", video_id: V_NUEVO, imagen: JPEG });
+  assert.deepEqual(r.cuerpo, { ok: true, miniatura: "reemplazada", actor: "creado" });
+  assert.match(String(videos[0].miniatura_ruta), /^miniaturas\/[0-9a-f-]{36}\.jpg$/);
+  assert.ok(borrados.includes(respaldo));
+  assert.equal(videos[0].actor_id, actores[0].id);
+});
+
 console.log(fallas ? `\n${fallas} prueba(s) fallaron` : "\nTodas las pruebas pasaron");
 if (fallas) throw new Error("pruebas fallidas");

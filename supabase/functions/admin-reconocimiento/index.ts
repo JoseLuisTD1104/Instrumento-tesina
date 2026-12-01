@@ -8,9 +8,13 @@
 //   si tiene videos asignados), subir_miniatura { video_id, imagen }, asignar_actor { video_id, actor_id | null } (409 actor_ya_asignado si
 //   el actor ya está en otro video).
 // - preparar_video { video_id, imagen }: con el fotograma del video (generado en el panel) completa lo que
-//   falte: la miniatura (si miniatura_ruta es null) y el actor interno con esa imagen como cara, creado y
-//   enlazado en videos.actor_id (si actor_id es null). Nunca reemplaza una miniatura ni un actor existentes.
-//   Responde { ok, miniatura: "creada"|"existente", actor: "creado"|"existente" }; 404 si el video no existe.
+//   falte: la miniatura (si miniatura_ruta es null, o la reemplaza si es de respaldo) y el actor interno con
+//   esa imagen como cara, creado y enlazado en videos.actor_id (si actor_id es null). Nunca reemplaza un
+//   fotograma ni un actor existentes. Responde { ok, miniatura: "creada"|"reemplazada"|"existente",
+//   actor: "creado"|"existente" }; 404 si el video no existe.
+// - respaldar_miniatura { video_id, imagen }: si el video no tiene miniatura y su fotograma no se pudo sacar,
+//   guarda la imagen (su foto de perfil, preparada en el panel) en miniaturas/respaldo/. No crea actor.
+//   Responde { ok, miniatura: "creada"|"existente" }; 404 si el video no existe.
 // - listar_clasificacion: { clasificacion: [{ video_id, origen, tipo }] } de los videos ya clasificados.
 // - fijar_clasificacion { video_id, origen: "real" | "ia", tipo: "ingenieria_social" | "normal" }: inserta o
 //   actualiza la clasificación (404 si el video no existe). Solo pasa por aquí: el panel nunca la lee directo.
@@ -22,7 +26,7 @@ import { CanalHttp } from "../_shared/http.ts";
 import { VerificadorDeAdministrador } from "../_shared/administrador.ts";
 import { PATRON_UUID } from "../_shared/progreso.ts";
 import {
-  aliasInterno, AlmacenDeReconocimiento, type Carpeta, RegistroDeActores, ValidadorDeAlias, ValidadorDeImagen, VideosDeReconocimiento,
+  aliasInterno, AlmacenDeReconocimiento, type Carpeta, esRespaldo, RegistroDeActores, ValidadorDeAlias, ValidadorDeImagen, VideosDeReconocimiento,
 } from "../_shared/reconocimiento.ts";
 import { RegistroDeClasificacion, ValidadorDeClasificacion } from "../_shared/clasificacion.ts";
 import { ClienteRest } from "../_shared/supabase.ts";
@@ -43,6 +47,7 @@ const CAMPOS: Record<string, string[]> = {
   listar_clasificacion: [],
   fijar_clasificacion: ["video_id", "origen", "tipo"],
   preparar_video: ["video_id", "imagen"],
+  respaldar_miniatura: ["video_id", "imagen"],
 };
 
 /** Resultado de una acción: estado HTTP y cuerpo. */
@@ -83,6 +88,7 @@ class AccionesDeReconocimiento {
       case "listar_clasificacion": return [200, { clasificacion: await this.#clasificacion.listar() }];
       case "fijar_clasificacion": return await this.#fijarClasificacion(c.video_id, c.origen, c.tipo);
       case "preparar_video": return await this.#prepararVideo(c.video_id, c.imagen);
+      case "respaldar_miniatura": return await this.#respaldarMiniatura(c.video_id, c.imagen);
       default: return INVALIDA;
     }
   }
@@ -199,10 +205,14 @@ class AccionesDeReconocimiento {
     if (!video) return NO_ENCONTRADO;
 
     let miniatura = "existente";
-    if (!video.miniatura_ruta) {
+    const anterior = video.miniatura_ruta;
+    if (!anterior || esRespaldo(anterior)) {
       const nueva = await this.#almacen.subir("miniaturas", imagen);
-      // Si otra petición la puso mientras tanto, se conserva la suya y se borra la recién subida.
-      if (await this.#reemplazar("miniaturas", nueva, () => this.#videos.cambiarMiniatura(id, null, nueva))) miniatura = "creada";
+      // Si otra petición la cambió mientras tanto, se conserva la suya y se borra la recién subida.
+      if (await this.#reemplazar("miniaturas", nueva, () => this.#videos.cambiarMiniatura(id, anterior, nueva))) {
+        miniatura = anterior ? "reemplazada" : "creada";
+        if (anterior) await this.#borrarSilencioso("miniaturas", anterior);
+      }
     }
 
     let actor = "existente";
@@ -229,6 +239,20 @@ class AccionesDeReconocimiento {
       if (enlazado) actor = "creado";
     }
     return [200, { ok: true, miniatura, actor }];
+  }
+
+  /** Miniatura de respaldo: solo si el video no tiene ninguna. Nunca toca el actor. */
+  async #respaldarMiniatura(videoRecibido: unknown, imagenRecibida: unknown): Promise<Resultado> {
+    const id = uuid(videoRecibido);
+    if (!id) return INVALIDA;
+    const imagen = ValidadorDeImagen.validar(imagenRecibida);
+    if (!imagen) return IMAGEN_INVALIDA;
+    const video = await this.#videos.leer(id);
+    if (!video) return NO_ENCONTRADO;
+    if (video.miniatura_ruta) return [200, { ok: true, miniatura: "existente" }];
+    const nueva = await this.#almacen.subir("miniaturas", imagen, { respaldo: true });
+    const guardada = await this.#reemplazar("miniaturas", nueva, () => this.#videos.cambiarMiniatura(id, null, nueva));
+    return [200, { ok: true, miniatura: guardada ? "creada" : "existente" }];
   }
 
   /** Guarda la ruta nueva; si no se pudo (o falló), borra el objeto recién subido. */
