@@ -1,25 +1,27 @@
 // Edge Function "contenido-etapa" (pública con pase). Solo GET, con el pase en Authorization, verificado
 // igual que feed-videos (401 pase_invalido; 403 falta_registro). Según la etapa del participante devuelve:
-// - "conoce": { etapa, actores: [{ id, cara_url }] }, una tarjeta por video de su orden_ciego que tenga
-//   actor interno y miniatura (tarjetasConoce): id es el actor (lo que guarda respuestas_conoce) y cara_url es
-//   la URL firmada de la MINIATURA del video, nunca una foto de actor. Orden pseudoaleatorio estable por
-//   participante (SHA-256 de código + id de actor). Los videos sin miniatura no salen; si ninguno, va vacía.
-// - "convencio" y "memoria": { etapa, videos: [{ id, miniatura_url }] } en el orden de su orden_ciego.
-//   Un video sin miniatura usa la cara de su actor (el mismo fotograma en los actores internos); solo si no
-//   tiene ninguna de las dos va con miniatura_url null (el feed pinta un cuadro gris). Nunca se quita un
-//   video de la cuadrícula: su respuesta se guarda igual en respuestas_video.
+// - "conoce", "convencio" y "memoria" trabajan sobre los videos PUBLICADOS en este momento (PantallasDeVideos):
+//   primero los de su orden_ciego, en ese orden, y luego los publicados después de su registro. Un video no
+//   publicado no sale en ninguna. (Antes salían solo los de orden_ciego, una foto fija tomada al registrarse:
+//   por eso un participante registrado con menos videos publicados veía menos tarjetas.)
+// - "conoce": { etapa, actores: [{ id, cara_url }] }, una tarjeta por video con actor interno (tarjetasConoce):
+//   id es el actor (lo que guarda respuestas_conoce) y cara_url, la URL firmada de la MINIATURA del video, nunca
+//   una foto de actor. Orden pseudoaleatorio estable por participante (SHA-256 de código + id de actor).
+// - "convencio" y "memoria": { etapa, videos: [{ id, miniatura_url }] } en ese orden.
+// - En las tres, una miniatura que falta o cuya firma falló va con URL null (el feed pinta un cuadro gris y lo
+//   escribe en consola) y queda registrada aquí con una etiqueta fija; un video publicado sin actor también.
 // - "revelacion": { etapa, segundos_transcurridos } desde que entró a la etapa (actualizado_en).
 // - "resultado": { etapa, aciertos, total }, calculado aquí con respuestas_evaluacion y clasificacion_videos
 //   (ver CalculadoraDeResultado). Nunca el detalle por video, el origen ni el tipo.
 // - Cualquier otra etapa (incluida "exposicion"): { etapa }.
 // Las URLs son firmadas de 10 minutos del bucket privado "reconocimiento". Nunca devuelve el código, el
 // número de video, el origen de los videos ni nada que revele cuáles son de IA.
-import { Entorno, type LectorEntorno } from "../_shared/entorno.ts";
+import { Entorno, ErrorControlado, type LectorEntorno } from "../_shared/entorno.ts";
 import { CanalHttp } from "../_shared/http.ts";
 import { ParticipanteActual } from "../_shared/participante-actual.ts";
 import { type Progreso } from "../_shared/progreso.ts";
 import {
-  AlmacenDeReconocimiento, OrdenEstable, RegistroDeActores, tarjetasConoce, VideosDeReconocimiento,
+  AlmacenDeReconocimiento, clasificarConoce, OrdenEstable, PantallasDeVideos, type VideoDeReconocimiento,
 } from "../_shared/reconocimiento.ts";
 import { RegistroDeClasificacion } from "../_shared/clasificacion.ts";
 import { CalculadoraDeResultado, RegistroDeEvaluaciones } from "../_shared/evaluaciones.ts";
@@ -30,24 +32,27 @@ const FUNCION = "contenido-etapa";
 
 /** Arma el contenido de cada etapa. Cada método devuelve solo lo que esa pantalla necesita. */
 export class ContenidoDeEtapa {
-  #videos: VideosDeReconocimiento;
-  #actores: RegistroDeActores;
+  #pantallas: PantallasDeVideos;
   #almacen: AlmacenDeReconocimiento;
   #evaluaciones: RegistroDeEvaluaciones;
   #clasificacion: RegistroDeClasificacion;
+  #avisar: (etiqueta: string) => void;
 
-  constructor(servicio: ClienteRest) {
-    this.#videos = new VideosDeReconocimiento(servicio);
-    this.#actores = new RegistroDeActores(servicio);
+  /** avisar: registra una etiqueta fija (sin datos) de lo que no se pudo mostrar completo. */
+  constructor(servicio: ClienteRest, avisar: (etiqueta: string) => void = () => {}) {
+    this.#pantallas = new PantallasDeVideos(servicio);
     this.#almacen = new AlmacenDeReconocimiento(servicio);
     this.#evaluaciones = new RegistroDeEvaluaciones(servicio);
     this.#clasificacion = new RegistroDeClasificacion(servicio);
+    this.#avisar = avisar;
   }
 
   async de(codigo: string, progreso: Progreso, ahoraMs: number): Promise<Record<string, unknown>> {
     const { etapa } = progreso;
-    if (etapa === "conoce") return { etapa, actores: await this.#caras(codigo, progreso.orden) };
-    if (etapa === "convencio" || etapa === "memoria") return { etapa, videos: await this.#miniaturas(progreso.orden) };
+    if (etapa === "conoce") return { etapa, actores: await this.#tarjetas(codigo, await this.#pantallas.de(codigo, progreso.orden)) };
+    if (etapa === "convencio" || etapa === "memoria") {
+      return { etapa, videos: await this.#miniaturas(await this.#pantallas.de(codigo, progreso.orden)) };
+    }
     if (etapa === "revelacion") {
       return { etapa, segundos_transcurridos: Math.max(0, Math.floor((ahoraMs - progreso.actualizadoEnMs) / 1000)) };
     }
@@ -61,30 +66,28 @@ export class ContenidoDeEtapa {
     return CalculadoraDeResultado.calcular(orden, respuestas, origenes);
   }
 
-  async #caras(codigo: string, orden: string[]): Promise<{ id: string; cara_url: string }[]> {
-    const tarjetas = tarjetasConoce(await this.#videos.enOrden(orden));
+  async #tarjetas(codigo: string, videos: VideoDeReconocimiento[]): Promise<{ id: string; cara_url: string | null }[]> {
+    const { tarjetas, sinTarjeta, repetidos } = clasificarConoce(videos);
+    if (sinTarjeta) this.#avisar(`conoce_videos_publicados_sin_actor_${sinTarjeta}`);
+    if (repetidos) this.#avisar(`conoce_actores_repetidos_${repetidos}`);
     const miniaturaDe = new Map(tarjetas.map((t) => [t.actor_id, t.miniatura_ruta]));
-    const ids = await OrdenEstable.ordenar(codigo, [...miniaturaDe.keys()]);
-    const urls = await this.#almacen.firmar("miniaturas", [...miniaturaDe.values()]);
-    return ids.map((id) => ({ id, cara_url: urls.get(miniaturaDe.get(id)!)! }));
+    const [ids, urls] = await Promise.all([OrdenEstable.ordenar(codigo, [...miniaturaDe.keys()]), this.#firmar([...miniaturaDe.values()])]);
+    return ids.map((id) => ({ id, cara_url: urls.get(miniaturaDe.get(id) ?? "") ?? null }));
   }
 
-  async #miniaturas(orden: string[]): Promise<{ id: string; miniatura_url: string | null }[]> {
-    const videos = await this.#videos.enOrden(orden);
-    const rutas = videos.map((v) => v.miniatura_ruta).filter((r): r is string => r !== null);
-    // Respaldo: la cara del actor de los videos que aún no tienen miniatura.
-    const sinMiniatura = videos.filter((v) => !v.miniatura_ruta && v.actor_id).map((v) => v.actor_id as string);
-    const actores = await this.#actores.enOrden([...new Set(sinMiniatura)]);
-    const caraDe = new Map(actores.map((a) => [a.id, a.cara_ruta]));
-    const [urls, caras] = await Promise.all([
-      this.#almacen.firmar("miniaturas", rutas),
-      this.#almacen.firmar("caras", [...caraDe.values()]),
-    ]);
-    return videos.map((v) => {
-      if (v.miniatura_ruta) return { id: v.id, miniatura_url: urls.get(v.miniatura_ruta)! };
-      const cara = v.actor_id ? caraDe.get(v.actor_id) : undefined;
-      return { id: v.id, miniatura_url: cara ? caras.get(cara)! : null };
-    });
+  async #miniaturas(videos: VideoDeReconocimiento[]): Promise<{ id: string; miniatura_url: string | null }[]> {
+    const urls = await this.#firmar(videos.map((v) => v.miniatura_ruta));
+    return videos.map((v) => ({ id: v.id, miniatura_url: urls.get(v.miniatura_ruta ?? "") ?? null }));
+  }
+
+  /** Firma las miniaturas que existan; las que faltan o no se firmaron quedan fuera del mapa y se registran. */
+  async #firmar(rutas: (string | null)[]): Promise<Map<string, string>> {
+    const conRuta = rutas.filter((r): r is string => r !== null);
+    if (conRuta.length < rutas.length) this.#avisar(`videos_publicados_sin_miniatura_${rutas.length - conRuta.length}`);
+    if (!conRuta.length) return new Map();
+    const { urls, fallidas } = await this.#almacen.firmarDisponibles("miniaturas", conRuta);
+    if (fallidas.length) this.#avisar(`miniaturas_sin_firma_${fallidas.length}`);
+    return urls;
   }
 }
 
@@ -103,9 +106,10 @@ export async function manejar(peticion: Request, leer: LectorEntorno): Promise<R
   try {
     if ([...new URL(peticion.url).searchParams.keys()].length) return canal.rechazo();
     const servicio = ClienteRest.deServicio(entorno);
+    const avisar = (etiqueta: string) => CanalHttp.registrarError(FUNCION, new ErrorControlado(etiqueta));
     const participante = await new ParticipanteActual(entorno, servicio).abrir(CanalHttp.bearer(peticion));
     if ("rechazo" in participante) return canal.json(participante.rechazo.estado, { error: participante.rechazo.error });
-    return canal.json(200, await new ContenidoDeEtapa(servicio).de(participante.codigo, participante.progreso, Date.now()));
+    return canal.json(200, await new ContenidoDeEtapa(servicio, avisar).de(participante.codigo, participante.progreso, Date.now()));
   } catch (e) {
     CanalHttp.registrarError(FUNCION, e);
     return canal.json(503, { error: "servicio_no_disponible" });

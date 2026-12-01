@@ -175,13 +175,15 @@ class PestanaSubir {
       const columnasImagen = await subirImagenesDelFormulario(this.#repo, imagenes, subidos, progreso);
       const creado = await this.#repo.crear({ ...textos, ...columnasImagen, ...enlace, ruta_archivo: rutaVideo });
 
-      // El video ya quedó guardado: si falla su miniatura o su actor interno, se completan con "Preparar videos".
-      const sinPreparar = await this.#miniaturas.preparar(creado.id, captura).then(() => false, () => true);
+      // El video ya quedó guardado: miniatura y actor interno se crean aquí solos (con un reintento). Si aun así
+      // fallan, se reparan solos al abrir "Administrar videos" o al publicarlo.
+      const preparar = () => this.#miniaturas.preparar(creado.id, captura).then(() => false, () => true);
+      const sinPreparar = (await preparar()) && (await preparar());
       captura = null;
       this.#mostrarProgreso(100);
       this.#volverAlInicio();
       PanelFormato.mensaje(this.#resultado, sinPreparar
-        ? `Se subió «${textos.titulo}», pero no se guardó su fotograma. Usa "Forzar miniaturas" en "Administrar videos".`
+        ? `Se subió «${textos.titulo}», pero no se guardó su fotograma. Se reparará solo al abrir "Administrar videos" o al publicarlo.`
         : `Se subió «${textos.titulo}» con su fotograma y su actor interno. Ya aparece en "Administrar videos".`, sinPreparar ? "error" : "exito");
       this.#alSubir();
     } catch (e) {
@@ -233,6 +235,7 @@ class PestanaAdministrar {
   #conteo = document.getElementById("admin-conteo");
   #vacio = document.getElementById("admin-vacio");
   #mensajeLista = document.getElementById("admin-mensaje");
+  #avisoPublicados = document.getElementById("admin-aviso-publicados");
   #mensajeEditar = document.getElementById("editar-mensaje");
   #botonGuardar = document.getElementById("editar-guardar");
   #botonDeshacer = document.getElementById("editar-deshacer");
@@ -317,6 +320,19 @@ class PestanaAdministrar {
     this.#filas.replaceChildren(...this.#videos.map((v) => this.#fila(v, urls.get(v.ruta_archivo))));
     this.#vacio.hidden = this.#videos.length > 0;
     this.#conteo.textContent = this.#videos.length === 1 ? "1 video" : `${this.#videos.length} videos`;
+    PanelFormato.mensaje(this.#avisoPublicados, PestanaAdministrar.textoPublicadosIncompletos(this.#videos), "error");
+  }
+
+  /** Aviso fijo de los videos publicados a los que les falta miniatura o actor interno; "" si ninguno. */
+  static textoPublicadosIncompletos(videos) {
+    const incompletos = videos.filter((v) => v.publicado && ServicioDeMiniaturas.faltantes(v).length);
+    if (!incompletos.length) return "";
+    const lista = incompletos.map((v) => {
+      const numero = Number.isInteger(v.numero_video) ? `N.º ${v.numero_video}` : "sin número";
+      return `«${v.titulo}» (${numero}): falta ${ServicioDeMiniaturas.faltantes(v).join(" y ")}`;
+    }).join("; ");
+    return `Atención: ${incompletos.length} video(s) publicado(s) incompletos, sin tarjeta completa en «¿conoces?», `
+      + `«¿harías?» y «¿deepfake?»: ${lista}. Se reparan solos al publicarlos o con «Forzar miniaturas».`;
   }
 
   #fila(video, urlFirmada) {
@@ -500,6 +516,11 @@ class PestanaAdministrar {
     this.#informe.terminar();
   }
 
+  /**
+   * Publicar o quitar del feed. Solo cambia "publicado": el actor interno y la miniatura se conservan, así que
+   * quitar y volver a publicar no duplica nada. Al publicar, si le falta miniatura o actor (p. ej., una subida
+   * vieja), se repara solo (#repararAlPublicar) y el resultado se avisa.
+   */
   async #alternarPublicacion(video, boton) {
     if (this.#ocupado) return;
     if (video.publicado && !(await this.#dialogos.confirmar(
@@ -509,16 +530,44 @@ class PestanaAdministrar {
     try {
       const actualizado = video.publicado ? await this.#repo.quitarDelFeed(video.id) : await this.#repo.publicar(video.id);
       this.#videos = this.#videos.map((v) => (v.id === actualizado.id ? actualizado : v));
-      PanelFormato.mensaje(this.#mensajeLista, actualizado.publicado
-        ? `«${actualizado.titulo}» ya está en el feed, al final de la cola.`
-        : `«${actualizado.titulo}» se quitó del feed.`, "exito");
-      await this.#render();
+      if (!actualizado.publicado) {
+        PanelFormato.mensaje(this.#mensajeLista, `«${actualizado.titulo}» se quitó del feed. Su actor y su miniatura se conservan.`, "exito");
+        await this.#render();
+        return;
+      }
+      const reparacion = await this.#repararAlPublicar(actualizado);
+      await this.#cargar({ completar: false });
+      PanelFormato.mensaje(this.#mensajeLista, `«${actualizado.titulo}» ya está en el feed, al final de la cola.${reparacion.texto}`,
+        reparacion.error ? "error" : "exito");
     } catch (e) {
       boton.disabled = false;
       PanelFormato.mensaje(this.#mensajeLista, PanelFormato.errorVisible(e, "No se pudo cambiar la publicación."), "error");
     } finally {
       this.#ocupado = false;
     }
+  }
+
+  /** { texto, error }: qué se reparó del video recién publicado ("" si no le faltaba nada). Nunca lanza. */
+  async #repararAlPublicar(video) {
+    const faltaba = ServicioDeMiniaturas.faltantes(video);
+    if (!ServicioDeMiniaturas.pendiente(video)) return { texto: "", error: false };
+    PanelFormato.mensaje(this.#mensajeLista, `Publicado. Reparando «${video.titulo}»…`);
+    try {
+      const r = await this.#miniaturas.reparar(video);
+      return PestanaAdministrar.textoReparacion(faltaba, r);
+    } catch (e) {
+      const detalle = e instanceof FallaDeMiniatura ? e.detalle().join(" · ") : PanelFormato.errorVisible(e, "error desconocido");
+      return { texto: ` No se pudo reparar (faltaba ${faltaba.join(" y ") || "el fotograma"}): ${detalle}`, error: true };
+    }
+  }
+
+  static textoReparacion(faltaba, r) {
+    const antes = faltaba.length ? `Le faltaba ${faltaba.join(" y ")}: ` : "Tenía miniatura de respaldo: ";
+    if (r.estado === "actor") return { texto: ` ${antes}se creó su actor interno con su miniatura.`, error: false };
+    if (r.estado === "fotograma") return { texto: ` ${antes}se sacó su fotograma y se creó lo que faltaba.`, error: false };
+    if (r.estado === "respaldo") return { texto: ` ${antes}quedó con la foto de perfil como miniatura de respaldo.`, error: true };
+    if (r.estado === "sin_fotograma") return { texto: ` ${antes}no se pudo sacar el fotograma; conserva su miniatura de respaldo.`, error: true };
+    return { texto: "", error: false };
   }
 
   async #abrirEditor(video) {

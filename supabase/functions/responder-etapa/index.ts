@@ -1,9 +1,11 @@
 // Edge Function "responder-etapa" (pública con pase). Solo POST con JSON de máx. 4 KB y el pase, verificado
 // igual que feed-videos (401 / 403 falta_registro). Cuerpo { etapa, marcados: [uuid], ninguno: boolean }
 // (en "revelacion", solo { etapa }; en "exposicion", { etapa, si }). Solo vale si etapa es la etapa actual del participante:
-// - "conoce": marcados ⊆ actores de sus videos; una fila por actor en respuestas_conoce → "convencio".
-// - "convencio": marcados ⊆ su orden_ciego; una fila por video en respuestas_video (pregunta "haria",
-//   posicion = lugar en orden_ciego desde 1) → "revelacion".
+// "conoce", "convencio" y "memoria" validan y guardan con los mismos videos que mostró contenido-etapa: los
+// publicados en este momento (PantallasDeVideos), nunca uno no publicado.
+// - "conoce": marcados ⊆ actores de esos videos; una fila por actor en respuestas_conoce → "convencio".
+// - "convencio": marcados ⊆ esos videos; una fila por video en respuestas_video (pregunta "haria",
+//   posicion = lugar en la cuadrícula desde 1) → "revelacion".
 // - "revelacion": solo si pasaron al menos 10 s desde que entró (actualizado_en); guarda
 //   revelacion_aceptada_en → "memoria".
 // - "memoria": igual que "convencio" con pregunta "deepfake" → "evaluacion". En la misma actualización
@@ -20,7 +22,7 @@ import { CanalHttp } from "../_shared/http.ts";
 import { type Participante, ParticipanteActual } from "../_shared/participante-actual.ts";
 import { type Etapa, MezcladorSinSesgo, RegistroDeProgreso } from "../_shared/progreso.ts";
 import { RegistroDePerfil } from "../_shared/perfil.ts";
-import { actoresVisiblesDe, VideosDeReconocimiento } from "../_shared/reconocimiento.ts";
+import { actoresVisiblesDe, PantallasDeVideos } from "../_shared/reconocimiento.ts";
 import {
   PREGUNTA_DE_ETAPA, RegistroDeRespuestas, type Respuesta, SIGUIENTE_ETAPA, ValidadorDeRespuesta,
 } from "../_shared/respuestas.ts";
@@ -32,7 +34,7 @@ const MAX_CUERPO_BYTES = 4096;
 const MIN_REVELACION_MS = 10_000;
 
 /** Guarda la respuesta de la etapa actual y avanza. Devuelve la etapa nueva, o null si se rechaza. */
-class ContestadorDeEtapa {
+export class ContestadorDeEtapa {
   #servicio: ClienteRest;
   #progreso: RegistroDeProgreso;
   #respuestas: RegistroDeRespuestas;
@@ -71,15 +73,17 @@ class ContestadorDeEtapa {
       };
       deshacer = () => perfil.borrarDeepfakesPrevios(codigo);
     } else if (desde === "conoce") {
-      // Las mismas tarjetas que mostró contenido-etapa (videos con actor y miniatura): nada que no se vio.
-      const actores = actoresVisiblesDe(await new VideosDeReconocimiento(this.#servicio).enOrden(progreso.orden));
+      // Las mismas tarjetas que mostró contenido-etapa (videos publicados con actor): nada que no se vio.
+      const actores = actoresVisiblesDe(await new PantallasDeVideos(this.#servicio).de(codigo, progreso.orden));
       if (!ValidadorDeRespuesta.pertenecen(respuesta.marcados, actores)) return null;
       insertar = () => this.#respuestas.insertarConoce(codigo, actores, respuesta.marcados, ahoraMs);
       deshacer = () => this.#respuestas.borrarConoce(codigo);
     } else {
       const pregunta = PREGUNTA_DE_ETAPA[desde];
-      if (!pregunta || !ValidadorDeRespuesta.pertenecen(respuesta.marcados, progreso.orden)) return null;
-      insertar = () => this.#respuestas.insertarVideos(codigo, progreso.orden, respuesta.marcados, pregunta, ahoraMs);
+      if (!pregunta) return null;
+      const videos = (await new PantallasDeVideos(this.#servicio).de(codigo, progreso.orden)).map((v) => v.id);
+      if (!videos.length || !ValidadorDeRespuesta.pertenecen(respuesta.marcados, videos)) return null;
+      insertar = () => this.#respuestas.insertarVideos(codigo, videos, respuesta.marcados, pregunta, ahoraMs);
       deshacer = () => this.#respuestas.borrarVideos(codigo, pregunta);
       if (desde === "memoria") {
         extra = { orden_evaluacion: MezcladorSinSesgo.mezclarDistinto(progreso.orden), posicion_evaluacion: 0 };

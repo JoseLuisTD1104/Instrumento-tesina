@@ -354,6 +354,14 @@ class ServicioDeMiniaturas {
     return !video.miniatura_ruta || !video.actor_id || ServicioDeMiniaturas.esRespaldo(video);
   }
 
+  /** Lo que le falta para tener tarjeta en «¿conoces?», «¿harías?» y «¿deepfake?»: [] si nada. */
+  static faltantes(video) {
+    const f = [];
+    if (!video.miniatura_ruta) f.push("miniatura");
+    if (!video.actor_id) f.push("actor interno");
+    return f;
+  }
+
   /** Para "Forzar miniaturas": sin miniatura (publicado o no) o con miniatura de respaldo. */
   static sinFotograma(video) {
     return !video.miniatura_ruta || ServicioDeMiniaturas.esRespaldo(video);
@@ -420,6 +428,21 @@ class ServicioDeMiniaturas {
       }
       return { estado: "respaldo", falla };
     }
+  }
+
+  /**
+   * Al publicar: completa lo que falte sin botón manual. Con miniatura de fotograma y sin actor, solo pide el
+   * actor al servidor (asegurar_actor, sin abrir el video); si falta la miniatura o es de respaldo, completar().
+   * Devuelve { estado: "completo"|"actor"|"fotograma"|"respaldo"|"sin_fotograma", falla? }; lanza si no quedó
+   * ninguna miniatura.
+   */
+  async reparar(video) {
+    if (!ServicioDeMiniaturas.pendiente(video)) return { estado: "completo" };
+    if (video.miniatura_ruta && !ServicioDeMiniaturas.esRespaldo(video)) {
+      await this.#cliente.asegurarActor(video.id);
+      return { estado: "actor" };
+    }
+    return await this.completar(video);
   }
 
   async #respaldar(video) {

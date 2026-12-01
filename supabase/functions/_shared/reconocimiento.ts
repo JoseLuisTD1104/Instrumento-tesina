@@ -89,6 +89,16 @@ export class AlmacenDeReconocimiento {
     return destino;
   }
 
+  /**
+   * Como firmar(), pero una ruta que Storage no firmó (p. ej., el objeto no existe) no tumba a las demás:
+   * va en `fallidas`. Lanza si alguna ruta no tiene el formato del servidor o Storage no responde.
+   */
+  async firmarDisponibles(carpeta: Carpeta, rutas: string[]): Promise<{ urls: Map<string, string>; fallidas: string[] }> {
+    if (!rutas.every((r) => rutaValida(carpeta, r))) throw new ErrorControlado("ruta_reconocimiento_ilegible");
+    const urls = await this.#servicio.firmarVarias(BUCKET_RECONOCIMIENTO, rutas, SEGUNDOS_FIRMA, { parcial: true });
+    return { urls, fallidas: [...new Set(rutas)].filter((r) => !urls.has(r)) };
+  }
+
   /** URLs firmadas de 10 minutos, Map(ruta → url). Lanza si alguna ruta no es válida o no se firmó. */
   async firmar(carpeta: Carpeta, rutas: string[]): Promise<Map<string, string>> {
     if (!rutas.every((r) => rutaValida(carpeta, r))) throw new ErrorControlado("ruta_reconocimiento_ilegible");
@@ -129,19 +139,6 @@ export class RegistroDeActores {
     return filas.length === 1 ? RegistroDeActores.#interpretar(filas[0]) : null;
   }
 
-  /** Los actores de `ids` en ese mismo orden. Lanza si falta alguno (falla cerrada). */
-  async enOrden(ids: string[]): Promise<Actor[]> {
-    if (!ids.length) return [];
-    if (!ids.every((id) => PATRON_UUID.test(id))) throw new ErrorControlado("actor_id_ilegible");
-    const filas = await this.#servicio.consultar("actores", { select: "id,alias,cara_ruta", id: `in.(${ids.join(",")})` });
-    const porId = new Map(filas.map(RegistroDeActores.#interpretar).map((a) => [a.id, a]));
-    return ids.map((id) => {
-      const a = porId.get(id);
-      if (!a) throw new ErrorControlado("actor_ausente");
-      return a;
-    });
-  }
-
   /** Lanza ErrorConflicto si el alias ya existe. */
   async crear(alias: string, caraRuta: string): Promise<string> {
     const id = crypto.randomUUID();
@@ -178,21 +175,15 @@ export class VideosDeReconocimiento {
     return filas.length === 1 ? VideosDeReconocimiento.#interpretar(filas[0]) : null;
   }
 
-  async todos(): Promise<VideoDeReconocimiento[]> {
-    const filas = await this.#servicio.consultar("videos", { select: "id,actor_id,miniatura_ruta", order: "id.asc" });
+  /** Los videos con publicado = true (los del feed), en orden de id. */
+  async publicados(): Promise<VideoDeReconocimiento[]> {
+    const filas = await this.#servicio.consultar("videos", { select: "id,actor_id,miniatura_ruta", publicado: "eq.true", order: "id.asc" });
     return filas.map(VideosDeReconocimiento.#interpretar);
   }
 
-  /** Los videos de `ids` en ese mismo orden. Lanza si falta alguno (falla cerrada). */
-  async enOrden(ids: string[]): Promise<VideoDeReconocimiento[]> {
-    if (!ids.length || !ids.every((id) => PATRON_UUID.test(id))) throw new ErrorControlado("orden_ilegible");
-    const filas = await this.#servicio.consultar("videos", { select: "id,actor_id,miniatura_ruta", id: `in.(${ids.join(",")})` });
-    const porId = new Map(filas.map((f) => VideosDeReconocimiento.#interpretar(f)).map((v) => [v.id, v]));
-    return ids.map((id) => {
-      const v = porId.get(id);
-      if (!v) throw new ErrorControlado("video_del_orden_ausente");
-      return v;
-    });
+  async todos(): Promise<VideoDeReconocimiento[]> {
+    const filas = await this.#servicio.consultar("videos", { select: "id,actor_id,miniatura_ruta", order: "id.asc" });
+    return filas.map(VideosDeReconocimiento.#interpretar);
   }
 
   /** Cambia la miniatura solo si sigue siendo la `anterior`. */
@@ -230,20 +221,54 @@ export class OrdenEstable {
 }
 
 /**
- * Tarjetas de "¿conoces?": una por video con actor interno Y miniatura, en el orden de los videos. El id de la
- * tarjeta es el actor (respuestas_conoce guarda actor_id) y la imagen es la miniatura del video. Un video sin
- * miniatura o sin actor no sale: así contenido-etapa (lo que se ve) y responder-etapa (lo que se guarda) usan
- * exactamente el mismo conjunto y nunca se guarda una respuesta de una tarjeta que no se mostró.
+ * Videos de las pantallas "¿conoces?", "¿harías?" y "¿deepfake?": TODOS los publicados en este momento
+ * (publicado = true); uno no publicado no sale en ninguna. Orden: primero los del orden_ciego del participante,
+ * en ese orden; después los publicados tras su registro, en orden estable por participante (OrdenEstable).
+ * contenido-etapa (lo que se ve) y responder-etapa (lo que se guarda) usan esta misma clase.
  */
-export function tarjetasConoce(videos: VideoDeReconocimiento[]): { actor_id: string; miniatura_ruta: string }[] {
+export class PantallasDeVideos {
+  #videos: VideosDeReconocimiento;
+
+  constructor(servicio: ClienteRest) {
+    this.#videos = new VideosDeReconocimiento(servicio);
+  }
+
+  async de(codigo: string, ordenCiego: string[]): Promise<VideoDeReconocimiento[]> {
+    return await PantallasDeVideos.ordenar(codigo, ordenCiego, await this.#videos.publicados());
+  }
+
+  static async ordenar(codigo: string, ordenCiego: string[], publicados: VideoDeReconocimiento[]): Promise<VideoDeReconocimiento[]> {
+    const porId = new Map(publicados.map((v) => [v.id, v]));
+    const vistos = ordenCiego.filter((id) => porId.has(id));
+    const enCiego = new Set(vistos);
+    const nuevos = await OrdenEstable.ordenar(codigo, publicados.map((v) => v.id).filter((id) => !enCiego.has(id)));
+    return [...new Set([...vistos, ...nuevos])].map((id) => porId.get(id)!);
+  }
+}
+
+export type TarjetaConoce = { actor_id: string; miniatura_ruta: string | null };
+
+/**
+ * Tarjetas de "¿conoces?": una por video con actor interno, en el orden de los videos. El id de la tarjeta es
+ * el actor (respuestas_conoce guarda actor_id) y la imagen, la miniatura del video (null si no tiene: el feed
+ * pinta un cuadro gris y lo registra en consola). Un video sin actor no puede tener tarjeta y va en `sinTarjeta`
+ * para registrarlo (nunca se oculta en silencio); el panel lo avisa y lo repara al publicarlo.
+ */
+export function tarjetasConoce(videos: VideoDeReconocimiento[]): TarjetaConoce[] {
+  return clasificarConoce(videos).tarjetas;
+}
+
+export function clasificarConoce(videos: VideoDeReconocimiento[]): { tarjetas: TarjetaConoce[]; sinTarjeta: number; repetidos: number } {
   const vistos = new Set<string>();
-  const tarjetas: { actor_id: string; miniatura_ruta: string }[] = [];
+  const tarjetas: TarjetaConoce[] = [];
+  let sinTarjeta = 0, repetidos = 0;
   for (const v of videos) {
-    if (!v.actor_id || !v.miniatura_ruta || vistos.has(v.actor_id)) continue;
+    if (!v.actor_id) { sinTarjeta++; continue; }
+    if (vistos.has(v.actor_id)) { repetidos++; continue; } // dos videos con el mismo actor: una sola tarjeta
     vistos.add(v.actor_id);
     tarjetas.push({ actor_id: v.actor_id, miniatura_ruta: v.miniatura_ruta });
   }
-  return tarjetas;
+  return { tarjetas, sinTarjeta, repetidos };
 }
 
 /** Ids de actor de las tarjetas de "¿conoces?" (ver tarjetasConoce). */

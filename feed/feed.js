@@ -209,7 +209,7 @@ class FeedRepositorio {
    * Contenido de la etapa actual según "contenido-etapa": { etapa, elementos: [{ id, url }] } en "conoce",
    * "convencio" y "memoria"; { etapa, segundos } en "revelacion"; { etapa, aciertos, total } en "resultado";
    * { etapa } en las demás. url es null en un
-   * video sin miniatura; en "conoce" la lista puede ir vacía (ningún video tiene actor). Lanza si el
+   * video sin miniatura o cuya firma falló; en "conoce" la lista puede ir vacía (ningún video tiene actor). Lanza si el
    * formato no es el esperado o alguna URL no es una firma del bucket "reconocimiento".
    */
   async contenidoEtapa() {
@@ -227,7 +227,8 @@ class FeedRepositorio {
         return { id: e.id, url };
       });
     };
-    if (etapa === "conoce") return { etapa, elementos: elementos(datos.actores, "cara_url", { minimo: 0, sinUrl: false }) };
+    // Una URL null (miniatura faltante o firma fallida en el servidor) se pinta gris y se reporta en consola.
+    if (etapa === "conoce") return { etapa, elementos: elementos(datos.actores, "cara_url", { minimo: 0, sinUrl: true }) };
     if (etapa === "convencio" || etapa === "memoria") {
       return { etapa, elementos: elementos(datos.videos, "miniatura_url", { minimo: 1, sinUrl: true }) };
     }
@@ -2079,7 +2080,8 @@ class PantallaDeSeleccion {
     boton.className = "opcion";
     boton.setAttribute("aria-label", nombre);
     boton.setAttribute("aria-pressed", "false");
-    const imagen = url ? PantallaDeSeleccion.#imagen(url, nombre) : PantallaDeSeleccion.#cuadroGris(nombre);
+    if (!url) PantallaDeSeleccion.#reportar(this.#etapa, nombre, "el servidor no envió URL firmada (miniatura faltante o firma fallida)");
+    const imagen = url ? PantallaDeSeleccion.#imagen(url, nombre, this.#etapa) : PantallaDeSeleccion.#cuadroGris(nombre);
     const marca = document.createElement("span");
     marca.className = "opcion-marca";
     marca.setAttribute("aria-hidden", "true");
@@ -2089,8 +2091,17 @@ class PantallaDeSeleccion {
     return boton;
   }
 
-  static #imagen(url, nombre) {
+  /** Error visible en consola, sin ids ni URLs (la firma es un secreto temporal): etapa y lugar en la lista. */
+  static #reportar(etapa, nombre, motivo) {
+    console.error(`[feed] «${etapa}» · ${nombre}: ${motivo}.`);
+  }
+
+  static #imagen(url, nombre, etapa) {
     const imagen = document.createElement("img");
+    imagen.addEventListener("error", () => {
+      PantallaDeSeleccion.#reportar(etapa, nombre, "la URL firmada no cargó (vencida, objeto borrado o sin permiso)");
+      imagen.replaceWith(PantallaDeSeleccion.#cuadroGris(nombre));
+    }, { once: true });
     imagen.alt = nombre;
     imagen.draggable = false;
     imagen.decoding = "async";

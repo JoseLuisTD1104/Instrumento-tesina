@@ -66,6 +66,13 @@ class ClienteReconocimiento {
     return datos.miniatura;
   }
 
+  /** Actor interno con la miniatura que el video ya tiene. { actor: "creado"|"existente", miniatura: boolean }. */
+  async asegurarActor(videoId) {
+    const datos = await this.#invocar("asegurar_actor", { video_id: videoId });
+    if (datos?.ok !== true) throw new ErrorPanel("El servidor no confirmó el actor interno del video.");
+    return { actor: datos.actor, miniatura: datos.miniatura === true };
+  }
+
   /** Vista previa sin cambios de "Reemplazar actores viejos": qué se borraría y qué se crearía. */
   async revisarActores() {
     const d = await this.#invocar("revisar_actores");

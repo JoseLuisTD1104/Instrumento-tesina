@@ -111,8 +111,11 @@ export class ClienteRest {
     return `${this.#url}/storage/v1${firmado}`;
   }
 
-  /** Varias URLs firmadas en una sola petición. Devuelve Map(ruta → URL completa); lanza si falta alguna. */
-  async firmarVarias(bucket: string, rutas: string[], segundos: number): Promise<Map<string, string>> {
+  /**
+   * Varias URLs firmadas en una sola petición. Devuelve Map(ruta → URL completa); lanza si falta alguna, salvo
+   * con parcial: true, que devuelve solo las que Storage sí firmó.
+   */
+  async firmarVarias(bucket: string, rutas: string[], segundos: number, { parcial = false } = {}): Promise<Map<string, string>> {
     const unicas = [...new Set(rutas)];
     if (!unicas.length) return new Map();
     const r = await fetch(`${this.#url}/storage/v1/object/sign/${bucket}`, {
@@ -127,7 +130,7 @@ export class ClienteRest {
         urls.set(d.path, `${this.#url}/storage/v1${d.signedURL}`);
       }
     }
-    if (!unicas.every((ruta) => urls.has(ruta))) throw new ErrorControlado("firmas_incompletas");
+    if (!parcial && !unicas.every((ruta) => urls.has(ruta))) throw new ErrorControlado("firmas_incompletas");
     return urls;
   }
 

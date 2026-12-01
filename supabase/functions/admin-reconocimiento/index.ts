@@ -11,6 +11,10 @@
 // - respaldar_miniatura { video_id, imagen }: si el video no tiene miniatura y su fotograma no se pudo sacar,
 //   guarda la imagen (su foto de perfil, preparada en el panel) en miniaturas/respaldo/ y, si no tiene su
 //   actor interno, lo crea igual que preparar_video. Responde { ok, miniatura: "creada"|"existente", actor: "creado"|"existente" }.
+// - asegurar_actor { video_id }: si el video ya tiene miniatura, le asegura su actor interno sin imagen nueva
+//   (igual que preparar_video). Lo usa el panel al publicar un video al que le falta el actor. Responde
+//   { ok, actor: "creado"|"existente", miniatura: boolean } (miniatura false: falta el fotograma; el panel lo
+//   saca con preparar_video). 404 si el video no existe.
 // - revisar_actores: vista previa, sin cambios: { actores_viejos: [{ alias, videos }], respuestas_conoce,
 //   videos_con_actor_viejo, videos_sin_miniatura, actores_internos_a_crear } (ver actores-internos.ts).
 // - reemplazar_actores: liga cada video con miniatura a su actor interno (nuevo, con copia de la miniatura) y
@@ -40,6 +44,7 @@ const MAX_CUERPO_BYTES = 700 * 1024;
 /** Campos que acepta cada acción (además de "accion"); cualquier otro invalida la petición. */
 const CAMPOS: Record<string, string[]> = {
   listar_miniaturas: [],
+  asegurar_actor: ["video_id"],
   revisar_actores: [],
   reemplazar_actores: [],
   listar_clasificacion: [],
@@ -76,6 +81,7 @@ class AccionesDeReconocimiento {
   async ejecutar(accion: string, c: Record<string, unknown>): Promise<Resultado> {
     switch (accion) {
       case "listar_miniaturas": return await this.#listarMiniaturas();
+      case "asegurar_actor": return await this.#asegurarActor(c.video_id);
       case "revisar_actores": return [200, await this.#reemplazo.revisar()];
       case "reemplazar_actores": return [200, { ok: true, ...await this.#reemplazo.reemplazar() }];
       case "listar_clasificacion": return [200, { clasificacion: await this.#clasificacion.listar() }];
@@ -122,6 +128,15 @@ class AccionesDeReconocimiento {
 
     const actor = await this.#actorInterno(id);
     return [200, { ok: true, miniatura, actor }];
+  }
+
+  /** Actor interno con la miniatura que ya tiene el video (sin imagen nueva). */
+  async #asegurarActor(videoRecibido: unknown): Promise<Resultado> {
+    const id = uuid(videoRecibido);
+    if (!id) return INVALIDA;
+    const video = await this.#videos.leer(id);
+    if (!video) return NO_ENCONTRADO;
+    return [200, { ok: true, actor: await this.#actorInterno(id), miniatura: Boolean(video.miniatura_ruta) }];
   }
 
   /** Miniatura de respaldo: solo si el video no tiene ninguna. Asegura su actor interno. */

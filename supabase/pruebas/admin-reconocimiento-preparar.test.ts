@@ -193,5 +193,32 @@ await prueba("el fotograma reemplaza la miniatura de respaldo, borra la anterior
   assert.equal(videos[0].actor_id, actor, "el actor sigue: en «¿conoces?» se ve la miniatura nueva");
 });
 
+await prueba("asegurar_actor: video publicado con miniatura y sin actor recibe su actor interno sin imagen nueva", async () => {
+  videos[0].miniatura_ruta = M_EXISTENTE.replace("c1111111", "c9999999");
+  const r = await pedir({ accion: "asegurar_actor", video_id: V_NUEVO });
+  assert.deepEqual(r, { estado: 200, cuerpo: { ok: true, actor: "creado", miniatura: true } });
+  assert.equal(actores.find((a) => a.id === videos[0].actor_id)!.alias, "auto-a11111111111");
+  assert.equal(subidos.length, 0, "no sube nada: copia la miniatura que ya tiene");
+  assert.deepEqual(copiados.map(([o]) => o), [videos[0].miniatura_ruta]);
+});
+
+await prueba("asegurar_actor: sin miniatura no crea nada y lo dice; 404 y 400 como las demás", async () => {
+  assert.deepEqual((await pedir({ accion: "asegurar_actor", video_id: V_NUEVO })).cuerpo, { ok: true, actor: "existente", miniatura: false });
+  assert.equal(actores.length, 2);
+  assert.equal((await pedir({ accion: "asegurar_actor", video_id: "a9999999-1111-4111-8111-111111111111" })).estado, 404);
+  assert.equal((await pedir({ accion: "asegurar_actor", video_id: V_NUEVO, imagen: JPEG })).estado, 400);
+});
+
+await prueba("subir → preparar; quitar y volver a publicar → preparar otra vez: sin actores ni miniaturas duplicados", async () => {
+  await pedir({ accion: "preparar_video", video_id: V_NUEVO, imagen: JPEG });
+  const despues = { actores: actores.length, mini: videos[0].miniatura_ruta, actor: videos[0].actor_id, subidos: subidos.length };
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual((await pedir({ accion: "preparar_video", video_id: V_NUEVO, imagen: JPEG })).cuerpo,
+      { ok: true, miniatura: "existente", actor: "existente" });
+    assert.deepEqual((await pedir({ accion: "asegurar_actor", video_id: V_NUEVO })).cuerpo, { ok: true, actor: "existente", miniatura: true });
+  }
+  assert.deepEqual({ actores: actores.length, mini: videos[0].miniatura_ruta, actor: videos[0].actor_id, subidos: subidos.length }, despues);
+});
+
 console.log(fallas ? `\n${fallas} prueba(s) fallaron` : "\nTodas las pruebas pasaron");
 if (fallas) throw new Error("pruebas fallidas");
