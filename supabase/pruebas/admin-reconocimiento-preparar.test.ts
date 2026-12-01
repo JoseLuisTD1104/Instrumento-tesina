@@ -18,7 +18,7 @@ const M_EXISTENTE = "miniaturas/c1111111-1111-4111-8111-111111111111.jpg";
 const JPEG = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, ...new Array(60).fill(7)));
 
 type Fila = Record<string, unknown>;
-let videos: Fila[], actores: Fila[], subidos: string[], borrados: string[], usuario: string, ganarCarrera: boolean;
+let videos: Fila[], actores: Fila[], subidos: string[], borrados: string[], copiados: string[][], usuario: string, ganarCarrera: boolean;
 function reiniciar() {
   videos = [
     { id: V_NUEVO, actor_id: null, miniatura_ruta: null },
@@ -26,7 +26,7 @@ function reiniciar() {
     { id: V_SOLO_ACTOR, actor_id: A_EXISTENTE.replace("b1", "b2"), miniatura_ruta: null },
   ];
   actores = [];
-  subidos = []; borrados = []; usuario = ADMIN; ganarCarrera = false;
+  subidos = []; borrados = []; copiados = []; usuario = ADMIN; ganarCarrera = false;
 }
 
 function coincide(f: Fila, p: URLSearchParams) {
@@ -44,6 +44,12 @@ globalThis.fetch = (async (entrada: string | URL | Request, init?: RequestInit) 
   if (url.pathname.startsWith("/storage/v1/object/reconocimiento/") && metodo === "POST") {
     subidos.push(decodeURIComponent(url.pathname.replace("/storage/v1/object/reconocimiento/", "")));
     return Response.json({});
+  }
+  if (url.pathname === "/storage/v1/object/copy" && metodo === "POST") {
+    const { bucketId, sourceKey, destinationKey } = JSON.parse(String(init!.body));
+    assert.equal(bucketId, "reconocimiento");
+    copiados.push([sourceKey, destinationKey]);
+    return Response.json({ Key: destinationKey });
   }
   if (url.pathname === "/storage/v1/object/reconocimiento" && metodo === "DELETE") {
     borrados.push(...JSON.parse(String(init!.body)).prefixes);
@@ -87,7 +93,7 @@ async function prueba(nombre: string, fn: () => Promise<void>) {
   try { await fn(); console.log("ok   ", nombre); } catch (e) { fallas++; console.log("FALLA", nombre, "\n", e); }
 }
 
-await prueba("video sin nada: crea miniatura y actor interno con la misma imagen y lo enlaza", async () => {
+await prueba("video sin nada: crea miniatura y actor interno con una copia de la miniatura y lo enlaza", async () => {
   const r = await pedir({ accion: "preparar_video", video_id: V_NUEVO, imagen: JPEG });
   assert.deepEqual(r, { estado: 200, cuerpo: { ok: true, miniatura: "creada", actor: "creado" } });
   const v = videos.find((x) => x.id === V_NUEVO)!;
@@ -96,7 +102,8 @@ await prueba("video sin nada: crea miniatura y actor interno con la misma imagen
   assert.equal(v.actor_id, actores[0].id);
   assert.equal(actores[0].alias, "auto-a11111111111");
   assert.match(String(actores[0].cara_ruta), /^caras\/.+\.jpg$/);
-  assert.equal(subidos.length, 2);
+  assert.equal(subidos.length, 1, "solo se sube la miniatura");
+  assert.deepEqual(copiados, [[v.miniatura_ruta, actores[0].cara_ruta]], "la cara es copia de la miniatura");
   assert.equal(borrados.length, 0);
 });
 
@@ -136,29 +143,30 @@ await prueba("rechaza imagen no válida, video inexistente, campos de más y a q
   assert.equal(subidos.length, 0);
 });
 
-await prueba("respaldo: video sin miniatura recibe miniaturas/respaldo/ y no se crea actor", async () => {
+await prueba("respaldo: video sin miniatura recibe miniaturas/respaldo/ y su actor interno ligado a ella", async () => {
   const r = await pedir({ accion: "respaldar_miniatura", video_id: V_NUEVO, imagen: JPEG });
-  assert.deepEqual(r, { estado: 200, cuerpo: { ok: true, miniatura: "creada" } });
+  assert.deepEqual(r, { estado: 200, cuerpo: { ok: true, miniatura: "creada", actor: "creado" } });
   assert.match(String(videos[0].miniatura_ruta), /^miniaturas\/respaldo\/[0-9a-f-]{36}\.jpg$/);
-  assert.equal(videos[0].actor_id, null);
-  assert.equal(actores.length, 0);
+  assert.equal(videos[0].actor_id, actores[0].id);
+  assert.deepEqual(copiados.map(([o]) => o), [videos[0].miniatura_ruta]);
 });
 
 await prueba("respaldo: nunca pisa una miniatura existente", async () => {
   const r = await pedir({ accion: "respaldar_miniatura", video_id: V_LISTO, imagen: JPEG });
-  assert.deepEqual(r.cuerpo, { ok: true, miniatura: "existente" });
+  assert.deepEqual(r.cuerpo, { ok: true, miniatura: "existente", actor: "existente" });
   assert.equal(videos[1].miniatura_ruta, M_EXISTENTE);
   assert.equal(subidos.length, 0);
 });
 
-await prueba("el fotograma reemplaza la miniatura de respaldo, borra la anterior y crea el actor que falta", async () => {
+await prueba("el fotograma reemplaza la miniatura de respaldo, borra la anterior y conserva el actor interno", async () => {
   await pedir({ accion: "respaldar_miniatura", video_id: V_NUEVO, imagen: JPEG });
   const respaldo = String(videos[0].miniatura_ruta);
+  const actor = videos[0].actor_id;
   const r = await pedir({ accion: "preparar_video", video_id: V_NUEVO, imagen: JPEG });
-  assert.deepEqual(r.cuerpo, { ok: true, miniatura: "reemplazada", actor: "creado" });
+  assert.deepEqual(r.cuerpo, { ok: true, miniatura: "reemplazada", actor: "existente" });
   assert.match(String(videos[0].miniatura_ruta), /^miniaturas\/[0-9a-f-]{36}\.jpg$/);
   assert.ok(borrados.includes(respaldo));
-  assert.equal(videos[0].actor_id, actores[0].id);
+  assert.equal(videos[0].actor_id, actor, "el actor sigue: en «¿conoces?» se ve la miniatura nueva");
 });
 
 console.log(fallas ? `\n${fallas} prueba(s) fallaron` : "\nTodas las pruebas pasaron");

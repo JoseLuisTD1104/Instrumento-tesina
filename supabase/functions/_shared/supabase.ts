@@ -33,9 +33,9 @@ export class ClienteRest {
     return datos;
   }
 
-  /** Cuenta filas con Prefer: count=exact sin descargarlas. */
-  async contar(tabla: string, parametros: Record<string, string>): Promise<number> {
-    const r = await fetch(this.#rest(tabla, { ...parametros, select: "id", limit: "1" }), {
+  /** Cuenta filas con Prefer: count=exact sin descargarlas. columna: una que exista (por defecto "id"). */
+  async contar(tabla: string, parametros: Record<string, string>, columna = "id"): Promise<number> {
+    const r = await fetch(this.#rest(tabla, { ...parametros, select: columna, limit: "1" }), {
       headers: { ...this.#cabeceras, Prefer: "count=exact" },
     });
     if (!r.ok) throw new ErrorControlado(`conteo_${tabla}_${r.status}`);
@@ -137,6 +137,15 @@ export class ClienteRest {
       method: "POST", headers: { ...this.#cabeceras, "Content-Type": tipo, "x-upsert": "false" }, body: bytes,
     });
     if (!r.ok) throw new ErrorControlado(`subida_${r.status}`);
+    await r.body?.cancel();
+  }
+
+  /** Copia un objeto dentro del mismo bucket de Storage (sin sobrescribir el destino). */
+  async copiarObjeto(bucket: string, origen: string, destino: string): Promise<void> {
+    const r = await fetch(`${this.#url}/storage/v1/object/copy`, {
+      method: "POST", headers: this.#cabeceras, body: JSON.stringify({ bucketId: bucket, sourceKey: origen, destinationKey: destino }),
+    });
+    if (!r.ok) throw new ErrorControlado(`copia_${r.status}`);
     await r.body?.cancel();
   }
 

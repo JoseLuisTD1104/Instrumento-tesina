@@ -11,11 +11,13 @@ const { ClienteRest } = await import("../functions/_shared/supabase.ts");
 
 const URL_PROYECTO = "https://proyecto.supabase.co";
 const id = (n: number, p = "a") => `${p}${n}${"0".repeat(7 - String(n).length)}-0000-4000-8000-000000000000`;
-const V1 = id(1), V2 = id(2), V3 = id(3), A2 = id(2, "b"), A3 = id(3, "b");
+const V1 = id(1), V2 = id(2), V3 = id(3), V4 = id(4), V5 = id(5), A2 = id(2, "b"), A3 = id(3, "b"), A4 = id(4, "b");
 const videos = [
   { id: V1, actor_id: null, miniatura_ruta: `miniaturas/${id(9, "c")}.jpg` },
   { id: V2, actor_id: A2, miniatura_ruta: null }, // sin miniatura, con actor interno
   { id: V3, actor_id: null, miniatura_ruta: null }, // sin nada
+  { id: V4, actor_id: A3, miniatura_ruta: `miniaturas/${id(6, "c")}.jpg` }, // actor interno y miniatura
+  { id: V5, actor_id: A4, miniatura_ruta: `miniaturas/respaldo/${id(5, "c")}.jpg` }, // con miniatura de respaldo
 ];
 const actores = [{ id: A2, alias: "auto-x", cara_ruta: `caras/${id(8, "c")}.jpg` }, { id: A3, alias: "auto-y", cara_ruta: `caras/${id(7, "c")}.jpg` }];
 const firmados: string[][] = [];
@@ -37,6 +39,27 @@ const contenido = new ContenidoDeEtapa(new ClienteRest(URL_PROYECTO, "eyJservici
 const progreso = (etapa: string) => ({ etapa, orden: [V3, V1, V2], posicion: 3, ordenEvaluacion: null, posicionEvaluacion: 0, actualizadoEnMs: 0 });
 
 let fallas = 0;
+const { tarjetasConoce, actoresVisiblesDe } = await import("../functions/_shared/reconocimiento.ts");
+try {
+  firmados.length = 0;
+  const orden = [V1, V2, V3, V4, V5];
+  const r = await contenido.de("P-AAAAAAAA", { ...progreso("conoce"), orden } as never, 0) as { actores: { id: string; cara_url: string }[] };
+  // Una tarjeta por video con actor Y miniatura; su imagen es la miniatura del video, nunca una cara.
+  assert.deepEqual(r.actores.map((a) => a.id).sort(), [A3, A4].sort());
+  assert.ok(r.actores.every((a) => a.cara_url.includes("/sign/reconocimiento/miniaturas/")));
+  const porActor = new Map(r.actores.map((a) => [a.id, a.cara_url]));
+  assert.ok(porActor.get(A3)!.endsWith(`miniaturas/${id(6, "c")}.jpg?token=t`));
+  assert.ok(porActor.get(A4)!.includes("/miniaturas/respaldo/"));
+  assert.ok(!firmados.flat().some((p) => p.startsWith("caras/")), "nunca firma fotos de actores");
+  // responder-etapa valida y guarda con el mismo conjunto que se mostró.
+  const vids = orden.map((i) => videos.find((v) => v.id === i)!);
+  assert.deepEqual(actoresVisiblesDe(vids as never).sort(), [A3, A4].sort());
+  assert.deepEqual(tarjetasConoce(vids as never).map((t: { actor_id: string }) => t.actor_id), [A3, A4]);
+  console.log("ok    conoce: miniaturas de los videos, sin fotos de actores ni videos sin miniatura");
+} catch (e) {
+  fallas++;
+  console.log("FALLA conoce\n", e);
+}
 for (const etapa of ["convencio", "memoria"]) {
   try {
     firmados.length = 0;

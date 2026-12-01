@@ -20,7 +20,7 @@ import { CanalHttp } from "../_shared/http.ts";
 import { type Participante, ParticipanteActual } from "../_shared/participante-actual.ts";
 import { type Etapa, MezcladorSinSesgo, RegistroDeProgreso } from "../_shared/progreso.ts";
 import { RegistroDePerfil } from "../_shared/perfil.ts";
-import { actoresDe, VideosDeReconocimiento } from "../_shared/reconocimiento.ts";
+import { actoresVisiblesDe, VideosDeReconocimiento } from "../_shared/reconocimiento.ts";
 import {
   PREGUNTA_DE_ETAPA, RegistroDeRespuestas, type Respuesta, SIGUIENTE_ETAPA, ValidadorDeRespuesta,
 } from "../_shared/respuestas.ts";
@@ -71,7 +71,8 @@ class ContestadorDeEtapa {
       };
       deshacer = () => perfil.borrarDeepfakesPrevios(codigo);
     } else if (desde === "conoce") {
-      const actores = actoresDe(await new VideosDeReconocimiento(this.#servicio).enOrden(progreso.orden));
+      // Las mismas tarjetas que mostró contenido-etapa (videos con actor y miniatura): nada que no se vio.
+      const actores = actoresVisiblesDe(await new VideosDeReconocimiento(this.#servicio).enOrden(progreso.orden));
       if (!ValidadorDeRespuesta.pertenecen(respuesta.marcados, actores)) return null;
       insertar = () => this.#respuestas.insertarConoce(codigo, actores, respuesta.marcados, ahoraMs);
       deshacer = () => this.#respuestas.borrarConoce(codigo);

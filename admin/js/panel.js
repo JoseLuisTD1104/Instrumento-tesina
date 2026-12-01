@@ -28,7 +28,7 @@ class PanelPage {
     const miniaturas = new ServicioDeMiniaturas(new GeneradorDeMiniatura(), reconocimiento, repo);
     const subir = new PestanaSubir(repo, dialogos, miniaturas);
     const controles = new ControlesDeReconocimiento(reconocimiento);
-    this.#administrar = new PestanaAdministrar(repo, dialogos, controles, miniaturas);
+    this.#administrar = new PestanaAdministrar(repo, dialogos, controles, miniaturas, reconocimiento);
     subir.alSubir(() => this.#administrar.marcarDesactualizada());
     this.#comentarios = new PestanaComentarios(repo, new ComentarioRepositorio(this.#auth.clienteSupabase(), repo), dialogos);
     subir.iniciar();

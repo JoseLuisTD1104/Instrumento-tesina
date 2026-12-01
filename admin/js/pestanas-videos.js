@@ -23,6 +23,7 @@ class PestanaSubir {
   #repo;
   #dialogos;
   #miniaturas;
+  #reconocimientoCliente;
   #form;
   #archivo = null;
   #enviando = false;
@@ -217,6 +218,7 @@ class PestanaAdministrar {
   #dialogos;
   #reconocimiento;
   #miniaturas;
+  #reconocimientoCliente;
   #form;
   #videos = [];
   #editando = null;
@@ -237,18 +239,21 @@ class PestanaAdministrar {
   #botonVolver = document.getElementById("editar-volver");
   #botonRecargar = document.getElementById("admin-recargar");
   #botonForzar = document.getElementById("admin-forzar");
+  #botonActores = document.getElementById("admin-actores");
   #informe = new InformeDeMiniaturas(document.getElementById("admin-informe"));
   #video = document.getElementById("editar-video");
 
   /**
    * reconocimiento: ControlesDeReconocimiento (miniatura y clasificación por video, vía admin-reconocimiento).
    * miniaturas: ServicioDeMiniaturas: al cargar la lista completa solo la miniatura y el actor interno que falten.
+   * reconocimientoCliente: ClienteReconocimiento, para "Reemplazar actores viejos".
    */
-  constructor(repo, dialogos, reconocimiento, miniaturas) {
+  constructor(repo, dialogos, reconocimiento, miniaturas, reconocimientoCliente) {
     this.#repo = repo;
     this.#dialogos = dialogos;
     this.#reconocimiento = reconocimiento;
     this.#miniaturas = miniaturas;
+    this.#reconocimientoCliente = reconocimientoCliente;
     this.#form = new FormularioVideo(document.getElementById("editar-campos"), repo, "editar");
     this.#form.alCambiar(() => this.#actualizarBotones());
   }
@@ -259,6 +264,7 @@ class PestanaAdministrar {
     this.#botonVolver.addEventListener("click", () => this.#volver());
     this.#botonRecargar.addEventListener("click", () => this.#cargar());
     this.#botonForzar.addEventListener("click", () => this.#forzarMiniaturas());
+    this.#botonActores.addEventListener("click", () => this.#reemplazarActores());
     // La vista previa usa una URL firmada de 10 minutos: si caduca, se pide otra una vez.
     this.#video.addEventListener("error", () => {
       const video = this.#editando;
@@ -371,6 +377,61 @@ class PestanaAdministrar {
       await this.#miniaturas.forzar(video);
       return {};
     });
+  }
+
+  /**
+   * "Reemplazar actores viejos": primero muestra qué se perdería (vista previa del servidor), pide confirmación
+   * y solo entonces borra los actores viejos y crea el actor interno de cada video con miniatura.
+   */
+  async #reemplazarActores() {
+    if (this.#ocupado) return;
+    this.#ocupado = true;
+    this.#botonActores.disabled = true;
+    try {
+      PanelFormato.mensaje(this.#mensajeLista, "Revisando actores…");
+      const r = await this.#reconocimientoCliente.revisarActores();
+      const texto = PestanaAdministrar.textoRevision(r);
+      if (!texto) {
+        PanelFormato.mensaje(this.#mensajeLista, "No hay actores viejos ni actores internos por crear.", "exito");
+        return;
+      }
+      PanelFormato.mensaje(this.#mensajeLista, "");
+      if (!(await this.#dialogos.confirmar(texto, "Borrar y reemplazar"))) return;
+      PanelFormato.mensaje(this.#mensajeLista, "Reemplazando actores…");
+      const hecho = await this.#reconocimientoCliente.reemplazarActores();
+      this.#ocupado = false;
+      await this.#cargar({ completar: false });
+      PanelFormato.mensaje(this.#mensajeLista, PestanaAdministrar.textoResultado(hecho), hecho.fallas.length ? "error" : "exito");
+    } catch (e) {
+      PanelFormato.mensaje(this.#mensajeLista, PanelFormato.errorVisible(e, "No se pudo reemplazar los actores."), "error");
+    } finally {
+      this.#ocupado = false;
+      this.#botonActores.disabled = false;
+    }
+  }
+
+  /** Texto de confirmación con todo lo que se pierde; "" si no hay nada que hacer. */
+  static textoRevision(r) {
+    if (!r.actores_viejos.length && !r.actores_internos_a_crear) return "";
+    const partes = [];
+    if (r.actores_viejos.length) {
+      const nombres = r.actores_viejos.map((a) => `«${a.alias}»${a.videos ? "" : " (sin video)"}`).join(", ");
+      partes.push(`Se borrarán ${r.actores_viejos.length} actor(es) viejo(s) con sus fotos: ${nombres}.`);
+      partes.push(`Se borrarán ${r.respuestas_conoce} respuesta(s) de «¿conoces?» que apuntan a ellos.`);
+      partes.push(`Se quitará el actor de ${r.videos_con_actor_viejo} video(s).`);
+    }
+    partes.push(`Se crearán ${r.actores_internos_a_crear} actor(es) interno(s), uno por video, con su miniatura.`);
+    if (r.videos_sin_miniatura) partes.push(`${r.videos_sin_miniatura} video(s) no tienen miniatura: no saldrán en «¿conoces?».`);
+    partes.push("No se puede deshacer.");
+    return partes.join(" ");
+  }
+
+  static textoResultado(h) {
+    const base = `Listo: ${h.actores_borrados} actor(es) viejo(s) y ${h.caras_borradas} foto(s) borradas, `
+      + `${h.respuestas_conoce_borradas} respuesta(s) de «¿conoces?» borradas, ${h.actores_internos_creados} actor(es) interno(s) creados.`;
+    const sin = h.videos_sin_miniatura ? ` ${h.videos_sin_miniatura} video(s) sin miniatura no salen en «¿conoces?».` : "";
+    const fallas = h.fallas.length ? ` Fallas: ${[...new Set(h.fallas)].join(", ")}. Vuelve a pulsar el botón para terminar.` : "";
+    return base + sin + fallas;
   }
 
   /**

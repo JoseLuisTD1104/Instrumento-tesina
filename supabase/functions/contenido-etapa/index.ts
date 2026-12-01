@@ -1,8 +1,9 @@
 // Edge Function "contenido-etapa" (pública con pase). Solo GET, con el pase en Authorization, verificado
 // igual que feed-videos (401 pase_invalido; 403 falta_registro). Según la etapa del participante devuelve:
-// - "conoce": { etapa, actores: [{ id, cara_url }] }, una fila por actor distinto entre los videos de su
-//   orden_ciego, en un orden pseudoaleatorio estable por participante (SHA-256 de código + id de actor).
-//   Los videos sin actor se ignoran; si ninguno tiene, actores va vacía.
+// - "conoce": { etapa, actores: [{ id, cara_url }] }, una tarjeta por video de su orden_ciego que tenga
+//   actor interno y miniatura (tarjetasConoce): id es el actor (lo que guarda respuestas_conoce) y cara_url es
+//   la URL firmada de la MINIATURA del video, nunca una foto de actor. Orden pseudoaleatorio estable por
+//   participante (SHA-256 de código + id de actor). Los videos sin miniatura no salen; si ninguno, va vacía.
 // - "convencio" y "memoria": { etapa, videos: [{ id, miniatura_url }] } en el orden de su orden_ciego.
 //   Un video sin miniatura usa la cara de su actor (el mismo fotograma en los actores internos); solo si no
 //   tiene ninguna de las dos va con miniatura_url null (el feed pinta un cuadro gris). Nunca se quita un
@@ -18,7 +19,7 @@ import { CanalHttp } from "../_shared/http.ts";
 import { ParticipanteActual } from "../_shared/participante-actual.ts";
 import { type Progreso } from "../_shared/progreso.ts";
 import {
-  actoresDe, AlmacenDeReconocimiento, OrdenEstable, RegistroDeActores, VideosDeReconocimiento,
+  AlmacenDeReconocimiento, OrdenEstable, RegistroDeActores, tarjetasConoce, VideosDeReconocimiento,
 } from "../_shared/reconocimiento.ts";
 import { RegistroDeClasificacion } from "../_shared/clasificacion.ts";
 import { CalculadoraDeResultado, RegistroDeEvaluaciones } from "../_shared/evaluaciones.ts";
@@ -61,10 +62,11 @@ export class ContenidoDeEtapa {
   }
 
   async #caras(codigo: string, orden: string[]): Promise<{ id: string; cara_url: string }[]> {
-    const ids = await OrdenEstable.ordenar(codigo, actoresDe(await this.#videos.enOrden(orden)));
-    const actores = await this.#actores.enOrden(ids);
-    const urls = await this.#almacen.firmar("caras", actores.map((a) => a.cara_ruta));
-    return actores.map((a) => ({ id: a.id, cara_url: urls.get(a.cara_ruta)! }));
+    const tarjetas = tarjetasConoce(await this.#videos.enOrden(orden));
+    const miniaturaDe = new Map(tarjetas.map((t) => [t.actor_id, t.miniatura_ruta]));
+    const ids = await OrdenEstable.ordenar(codigo, [...miniaturaDe.keys()]);
+    const urls = await this.#almacen.firmar("miniaturas", [...miniaturaDe.values()]);
+    return ids.map((id) => ({ id, cara_url: urls.get(miniaturaDe.get(id)!)! }));
   }
 
   async #miniaturas(orden: string[]): Promise<{ id: string; miniatura_url: string | null }[]> {

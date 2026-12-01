@@ -66,6 +66,20 @@ class ClienteReconocimiento {
     return datos.miniatura;
   }
 
+  /** Vista previa sin cambios de "Reemplazar actores viejos": qué se borraría y qué se crearía. */
+  async revisarActores() {
+    const d = await this.#invocar("revisar_actores");
+    if (!Array.isArray(d?.actores_viejos) || !Number.isInteger(d?.respuestas_conoce)) throw new ErrorPanel("No se pudo revisar los actores.");
+    return d;
+  }
+
+  /** Borra los actores viejos y crea el actor interno de cada video con miniatura. Devuelve los conteos. */
+  async reemplazarActores() {
+    const d = await this.#invocar("reemplazar_actores");
+    if (d?.ok !== true) throw new ErrorPanel("El servidor no confirmó el reemplazo de actores.");
+    return d;
+  }
+
   /** Map(video_id → { origen, tipo }) de los videos ya clasificados. */
   async listarClasificacion() {
     const datos = await this.#invocar("listar_clasificacion");
@@ -132,6 +146,8 @@ class ControlesDeReconocimiento {
     previa.alt = `Miniatura de «${video.titulo}»`;
     if (url) previa.src = url;
     fila.querySelector("[data-respaldo]").hidden = !ServicioDeMiniaturas.esRespaldo(video);
+    // Sin miniatura no hay tarjeta en "¿conoces?" (ni actor interno): que se vea.
+    fila.querySelector("[data-sin-miniatura]").hidden = Boolean(video.miniatura_ruta);
     this.#clasificacion.conectar(fila, video);
   }
 }

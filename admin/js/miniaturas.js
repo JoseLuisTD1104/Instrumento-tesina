@@ -13,7 +13,7 @@
  *
  * Respaldo: si el navegador no puede abrir el video (ErrorDeCaptura), la miniatura sale de la foto de perfil
  * del video (bucket público "imagenes"), con el mismo tamaño, recorte y calidad, y se guarda aparte
- * (miniaturas/respaldo/) para que el panel la marque. Nunca se usa como cara del actor interno.
+ * (miniaturas/respaldo/) para que el panel la marque. Como toda miniatura, es la imagen de su video en «¿conoces?».
  */
 
 /**
@@ -328,7 +328,7 @@ class FallaDeMiniatura extends ErrorPanel {
  * "admin-reconocimiento" (bucket privado "reconocimiento", columna videos.miniatura_ruta y actor interno).
  * - forzar(video): fotograma con reintentos; si no sale, FallaDeMiniatura con motivo, intentos y códec.
  * - completar(video): lo mismo, pero si el navegador no puede abrir el video y este no tiene miniatura, pone la
- *   foto de perfil como respaldo (respaldar_miniatura, sin actor) y devuelve también la falla para mostrarla.
+ *   foto de perfil como respaldo (respaldar_miniatura, que también crea el actor interno) y devuelve también la falla para mostrarla.
  */
 class ServicioDeMiniaturas {
   /** Prefijo de miniatura_ruta de las miniaturas de respaldo (el mismo que usa el servidor). */

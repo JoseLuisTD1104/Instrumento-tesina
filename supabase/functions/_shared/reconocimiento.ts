@@ -58,22 +58,6 @@ export class ValidadorDeImagen {
   }
 }
 
-/** Alias de un actor: 1 a 30 caracteres, sin < > " & ni caracteres de control (igual que la base). */
-export class ValidadorDeAlias {
-  static MAX = 30;
-  static PROHIBIDOS = /[<>"&]/;
-  static CONTROL = /\p{Cc}/u;
-
-  static normalizar(valor: unknown): string | null {
-    if (typeof valor !== "string") return null;
-    const alias = valor.normalize("NFC").replace(/\s+/g, " ").trim();
-    const largo = [...alias].length;
-    if (largo < 1 || largo > ValidadorDeAlias.MAX) return null;
-    if (ValidadorDeAlias.PROHIBIDOS.test(alias) || ValidadorDeAlias.CONTROL.test(alias)) return null;
-    return alias;
-  }
-}
-
 /** Objetos del bucket "reconocimiento". */
 export class AlmacenDeReconocimiento {
   #servicio: ClienteRest;
@@ -94,6 +78,15 @@ export class AlmacenDeReconocimiento {
   async borrar(carpeta: Carpeta, rutas: (string | null)[]): Promise<void> {
     const validas = rutas.map((r) => rutaValida(carpeta, r)).filter((r): r is string => r !== null);
     await this.#servicio.borrarObjetos(BUCKET_RECONOCIMIENTO, validas);
+  }
+
+  /** Copia una miniatura como cara nueva (caras/<uuid>.<ext>) y devuelve la ruta nueva. */
+  async copiarComoCara(miniatura: string): Promise<string> {
+    const origen = rutaValida("miniaturas", miniatura);
+    if (!origen) throw new ErrorControlado("ruta_reconocimiento_ilegible");
+    const destino = `caras/${crypto.randomUUID()}.${origen.split(".").pop()}`;
+    await this.#servicio.copiarObjeto(BUCKET_RECONOCIMIENTO, origen, destino);
+    return destino;
   }
 
   /** URLs firmadas de 10 minutos, Map(ruta → url). Lanza si alguna ruta no es válida o no se firmó. */
@@ -154,13 +147,6 @@ export class RegistroDeActores {
     const id = crypto.randomUUID();
     await this.#servicio.insertar("actores", { id, alias, cara_ruta: caraRuta });
     return id;
-  }
-
-  /** Cambia la cara solo si sigue siendo la `anterior` (dos cambios a la vez no se pisan). */
-  async cambiarCara(id: string, anterior: string, nueva: string): Promise<boolean> {
-    const filas = await this.#servicio.actualizar("actores",
-      { id: `eq.${id}`, cara_ruta: `eq.${anterior}`, select: "id" }, { cara_ruta: nueva });
-    return filas.length === 1;
   }
 
   /** La llave foránea (restrict) impide borrar un actor con videos: en ese caso lanza ErrorConflicto. */
@@ -225,31 +211,10 @@ export class VideosDeReconocimiento {
     return filas.length === 1;
   }
 
-  /** Lanza ErrorConflicto si el actor ya está en otro video (índice único de videos.actor_id). */
-  async asignarActor(id: string, actorId: string | null): Promise<boolean> {
-    const filas = await this.#servicio.actualizar("videos", { id: `eq.${id}`, select: "id" }, { actor_id: actorId });
+  /** Quita el actor solo si sigue siendo `actorId` (no pisa un cambio simultáneo). true si lo quitó. */
+  async quitarActorSi(id: string, actorId: string): Promise<boolean> {
+    const filas = await this.#servicio.actualizar("videos", { id: `eq.${id}`, actor_id: `eq.${actorId}`, select: "id" }, { actor_id: null });
     return filas.length === 1;
-  }
-
-  async cuantosDelActor(actorId: string): Promise<number> {
-    return await this.#servicio.contar("videos", { actor_id: `eq.${actorId}` });
-  }
-
-  /** ¿El actor está asignado a algún video distinto de `videoId`? */
-  async actorEnOtroVideo(actorId: string, videoId: string): Promise<boolean> {
-    return await this.#servicio.contar("videos", { actor_id: `eq.${actorId}`, id: `neq.${videoId}` }) > 0;
-  }
-
-  /** Map(actor_id → numero_video del video al que está asignado; null si el video aún no tiene número). */
-  async numerosPorActor(): Promise<Map<string, number | null>> {
-    const filas = await this.#servicio.consultar("videos", { select: "actor_id,numero_video", actor_id: "not.is.null" });
-    const numeros = new Map<string, number | null>();
-    for (const f of filas) {
-      const actor = typeof f.actor_id === "string" && PATRON_UUID.test(f.actor_id) ? f.actor_id.toLowerCase() : null;
-      if (!actor) throw new ErrorControlado("video_actor_ilegible");
-      numeros.set(actor, Number.isInteger(f.numero_video) ? f.numero_video as number : null);
-    }
-    return numeros;
   }
 }
 
@@ -264,7 +229,24 @@ export class OrdenEstable {
   }
 }
 
-/** Actores distintos entre los videos (en el orden en que aparecen). Los videos sin actor se ignoran. */
-export function actoresDe(videos: VideoDeReconocimiento[]): string[] {
-  return [...new Set(videos.map((v) => v.actor_id).filter((id): id is string => id !== null))];
+/**
+ * Tarjetas de "¿conoces?": una por video con actor interno Y miniatura, en el orden de los videos. El id de la
+ * tarjeta es el actor (respuestas_conoce guarda actor_id) y la imagen es la miniatura del video. Un video sin
+ * miniatura o sin actor no sale: así contenido-etapa (lo que se ve) y responder-etapa (lo que se guarda) usan
+ * exactamente el mismo conjunto y nunca se guarda una respuesta de una tarjeta que no se mostró.
+ */
+export function tarjetasConoce(videos: VideoDeReconocimiento[]): { actor_id: string; miniatura_ruta: string }[] {
+  const vistos = new Set<string>();
+  const tarjetas: { actor_id: string; miniatura_ruta: string }[] = [];
+  for (const v of videos) {
+    if (!v.actor_id || !v.miniatura_ruta || vistos.has(v.actor_id)) continue;
+    vistos.add(v.actor_id);
+    tarjetas.push({ actor_id: v.actor_id, miniatura_ruta: v.miniatura_ruta });
+  }
+  return tarjetas;
+}
+
+/** Ids de actor de las tarjetas de "¿conoces?" (ver tarjetasConoce). */
+export function actoresVisiblesDe(videos: VideoDeReconocimiento[]): string[] {
+  return tarjetasConoce(videos).map((t) => t.actor_id);
 }
