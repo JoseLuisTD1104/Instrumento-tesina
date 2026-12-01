@@ -94,6 +94,14 @@ export class AlmacenDeReconocimiento {
   }
 }
 
+/**
+ * Alias del actor interno que se crea solo para cada video: "auto-" + los primeros 12 hex del id del video.
+ * Solo lo ve el panel (el feed nunca recibe alias); cabe en los 30 caracteres y no lleva < > " &.
+ */
+export function aliasInterno(videoId: string): string {
+  return `auto-${videoId.replace(/-/g, "").slice(0, 12)}`;
+}
+
 /** Tabla public.actores (solo clave de servicio). */
 export class RegistroDeActores {
   #servicio: ClienteRest;
@@ -196,6 +204,15 @@ export class VideosDeReconocimiento {
   async cambiarMiniatura(id: string, anterior: string | null, nueva: string): Promise<boolean> {
     const filas = await this.#servicio.actualizar("videos",
       { id: `eq.${id}`, miniatura_ruta: anterior === null ? "is.null" : `eq.${anterior}`, select: "id" }, { miniatura_ruta: nueva });
+    return filas.length === 1;
+  }
+
+  /**
+   * Enlaza el actor solo si el video sigue sin actor (no pisa un enlace existente). true si lo enlazó.
+   * Lanza ErrorConflicto si el actor ya está en otro video (índice único de videos.actor_id).
+   */
+  async asignarActorSiFalta(id: string, actorId: string): Promise<boolean> {
+    const filas = await this.#servicio.actualizar("videos", { id: `eq.${id}`, actor_id: "is.null", select: "id" }, { actor_id: actorId });
     return filas.length === 1;
   }
 

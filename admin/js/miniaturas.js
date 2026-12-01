@@ -5,7 +5,7 @@
  * (SEGUNDO) y ese fotograma se dibuja en un lienzo de 360 × 640 (9:16), recortado al centro como en el feed, y
  * se convierte a JPEG con CodificadorJpeg. Todos los videos usan el mismo instante, tamaño, proporción y
  * calidad, para que la miniatura no delate si un video es real o hecho con IA. Se guarda con la acción
- * subir_miniatura de "admin-reconocimiento" (columna videos.miniatura_ruta); el panel nunca escribe en Storage.
+ * preparar_video de "admin-reconocimiento" como miniatura y como cara del actor interno del video.
  *
  * Fuentes: el archivo local recién elegido (URL blob:, nunca contamina el lienzo) o la URL firmada del bucket
  * privado "videos" con crossOrigin="anonymous". Storage responde con Access-Control-Allow-Origin, así que el
@@ -122,7 +122,10 @@ class GeneradorDeMiniatura {
   }
 }
 
-/** Genera y guarda la miniatura de un video ya registrado (desde su archivo local o desde Storage). */
+/**
+ * Prepara un video ya registrado: con su fotograma completa la miniatura y el actor interno que le falten
+ * (acción preparar_video). La misma imagen sirve de miniatura y de cara del actor.
+ */
 class ServicioDeMiniaturas {
   #generador;
   #cliente;
@@ -138,18 +141,18 @@ class ServicioDeMiniaturas {
   /** Captura sin subir (para hacerla antes de subir el video y no dejarlo a medias). */
   capturarDeArchivo(archivo) { return this.#generador.desdeArchivo(archivo); }
 
-  /** Sube una captura ya hecha. Devuelve la ruta nueva. */
-  async guardar(videoId, captura) {
+  /** Guarda una captura ya hecha. Devuelve { miniatura, actor } ("creada"/"creado" o "existente"). */
+  async preparar(videoId, captura) {
     try {
-      return await this.#cliente.subirMiniatura(videoId, captura.base64);
+      return await this.#cliente.prepararVideo(videoId, captura.base64);
     } finally {
       this.#generador.liberar(captura.vista);
     }
   }
 
-  /** Genera desde Storage y guarda. Devuelve la ruta nueva. */
-  async generarDesdeStorage(video) {
+  /** Genera el fotograma desde Storage y prepara el video. */
+  async prepararDesdeStorage(video) {
     const url = await this.#repo.urlVideo(video.ruta_archivo);
-    return await this.guardar(video.id, await this.#generador.desdeUrl(url));
+    return await this.preparar(video.id, await this.#generador.desdeUrl(url));
   }
 }

@@ -5,7 +5,6 @@ class PanelPage {
   #auth;
   #guardia = null;
   #administrar = null;
-  #actores = null;
   #comentarios = null;
   #autenticacion = null;
   #datos = null;
@@ -30,15 +29,10 @@ class PanelPage {
     const subir = new PestanaSubir(repo, dialogos, miniaturas);
     const controles = new ControlesDeReconocimiento(reconocimiento);
     this.#administrar = new PestanaAdministrar(repo, dialogos, controles, miniaturas);
-    const recortador = new RecortadorDeCara(document.getElementById("dialogo-recorte"));
-    this.#actores = new PestanaActores(reconocimiento, recortador, dialogos);
     subir.alSubir(() => this.#administrar.marcarDesactualizada());
-    controles.alCambiarAsignaciones(() => this.#actores.marcarDesactualizada());
-    this.#actores.alCambiarActores(() => this.#administrar.marcarDesactualizada());
     this.#comentarios = new PestanaComentarios(repo, new ComentarioRepositorio(this.#auth.clienteSupabase(), repo), dialogos);
     subir.iniciar();
     this.#administrar.iniciar();
-    this.#actores.iniciar();
     this.#comentarios.iniciar();
     const datos = document.getElementById("datos-interacciones");
     this.#datos = new PestanaDatos({ interacciones: new SubseccionInteracciones(new ClienteDatos(this.#auth.clienteSupabase()), datos) });
@@ -75,7 +69,6 @@ class PanelPage {
       });
       tab.focus();
       if (tab.id === "tab-administrar") this.#administrar.mostrar();
-      if (tab.id === "tab-actores") this.#actores.mostrar();
       if (tab.id === "tab-comentarios") this.#comentarios.mostrar();
       if (tab.id === "tab-datos") this.#datos.mostrar();
       // Autenticación se proyecta sin que nadie toque el equipo: pausa la inactividad mientras se ve.

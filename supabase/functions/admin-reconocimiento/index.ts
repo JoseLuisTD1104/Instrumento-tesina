@@ -7,6 +7,10 @@
 // - crear_actor { alias, imagen }, cambiar_cara { actor_id, imagen }, borrar_actor { actor_id } (se rechaza
 //   si tiene videos asignados), subir_miniatura { video_id, imagen }, asignar_actor { video_id, actor_id | null } (409 actor_ya_asignado si
 //   el actor ya está en otro video).
+// - preparar_video { video_id, imagen }: con el fotograma del video (generado en el panel) completa lo que
+//   falte: la miniatura (si miniatura_ruta es null) y el actor interno con esa imagen como cara, creado y
+//   enlazado en videos.actor_id (si actor_id es null). Nunca reemplaza una miniatura ni un actor existentes.
+//   Responde { ok, miniatura: "creada"|"existente", actor: "creado"|"existente" }; 404 si el video no existe.
 // - listar_clasificacion: { clasificacion: [{ video_id, origen, tipo }] } de los videos ya clasificados.
 // - fijar_clasificacion { video_id, origen: "real" | "ia", tipo: "ingenieria_social" | "normal" }: inserta o
 //   actualiza la clasificación (404 si el video no existe). Solo pasa por aquí: el panel nunca la lee directo.
@@ -18,7 +22,7 @@ import { CanalHttp } from "../_shared/http.ts";
 import { VerificadorDeAdministrador } from "../_shared/administrador.ts";
 import { PATRON_UUID } from "../_shared/progreso.ts";
 import {
-  AlmacenDeReconocimiento, type Carpeta, RegistroDeActores, ValidadorDeAlias, ValidadorDeImagen, VideosDeReconocimiento,
+  aliasInterno, AlmacenDeReconocimiento, type Carpeta, RegistroDeActores, ValidadorDeAlias, ValidadorDeImagen, VideosDeReconocimiento,
 } from "../_shared/reconocimiento.ts";
 import { RegistroDeClasificacion, ValidadorDeClasificacion } from "../_shared/clasificacion.ts";
 import { ClienteRest } from "../_shared/supabase.ts";
@@ -38,6 +42,7 @@ const CAMPOS: Record<string, string[]> = {
   asignar_actor: ["video_id", "actor_id"],
   listar_clasificacion: [],
   fijar_clasificacion: ["video_id", "origen", "tipo"],
+  preparar_video: ["video_id", "imagen"],
 };
 
 /** Resultado de una acción: estado HTTP y cuerpo. */
@@ -77,6 +82,7 @@ class AccionesDeReconocimiento {
       case "asignar_actor": return await this.#asignarActor(c.video_id, c.actor_id);
       case "listar_clasificacion": return [200, { clasificacion: await this.#clasificacion.listar() }];
       case "fijar_clasificacion": return await this.#fijarClasificacion(c.video_id, c.origen, c.tipo);
+      case "preparar_video": return await this.#prepararVideo(c.video_id, c.imagen);
       default: return INVALIDA;
     }
   }
@@ -181,6 +187,48 @@ class AccionesDeReconocimiento {
     if (!(await this.#videos.leer(clasificacion.video_id))) return NO_ENCONTRADO; // la tabla no tiene llave foránea
     await this.#clasificacion.fijar(clasificacion, Date.now());
     return OK;
+  }
+
+  /** Completa miniatura y actor interno con la misma imagen, sin tocar lo que ya existe. */
+  async #prepararVideo(videoRecibido: unknown, imagenRecibida: unknown): Promise<Resultado> {
+    const id = uuid(videoRecibido);
+    if (!id) return INVALIDA;
+    const imagen = ValidadorDeImagen.validar(imagenRecibida);
+    if (!imagen) return IMAGEN_INVALIDA;
+    const video = await this.#videos.leer(id);
+    if (!video) return NO_ENCONTRADO;
+
+    let miniatura = "existente";
+    if (!video.miniatura_ruta) {
+      const nueva = await this.#almacen.subir("miniaturas", imagen);
+      // Si otra petición la puso mientras tanto, se conserva la suya y se borra la recién subida.
+      if (await this.#reemplazar("miniaturas", nueva, () => this.#videos.cambiarMiniatura(id, null, nueva))) miniatura = "creada";
+    }
+
+    let actor = "existente";
+    if (!video.actor_id) {
+      const cara = await this.#almacen.subir("caras", imagen);
+      let actorId: string;
+      try {
+        actorId = await this.#actores.crear(aliasInterno(id), cara);
+      } catch (e) {
+        await this.#borrarSilencioso("caras", cara);
+        if (e instanceof ErrorConflicto) return [409, { error: "alias_repetido" }];
+        throw e;
+      }
+      let enlazado = false;
+      try {
+        enlazado = await this.#videos.asignarActorSiFalta(id, actorId);
+      } finally {
+        // Si no se enlazó (otro lo enlazó antes o falló), el actor recién creado no queda huérfano.
+        if (!enlazado) {
+          await this.#actores.borrar(actorId).catch((e) => CanalHttp.registrarError(FUNCION, e));
+          await this.#borrarSilencioso("caras", cara);
+        }
+      }
+      if (enlazado) actor = "creado";
+    }
+    return [200, { ok: true, miniatura, actor }];
   }
 
   /** Guarda la ruta nueva; si no se pudo (o falló), borra el objeto recién subido. */

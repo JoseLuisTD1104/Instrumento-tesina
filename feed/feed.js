@@ -1990,7 +1990,8 @@ class PantallaDeSeleccion {
   static TEXTOS = Object.freeze({
     conoce: Object.freeze({
       titulo: "¿Conoces a alguna de estas personas?", subtitulo: "Elige las que reconozcas.",
-      ninguno: "Ninguna", elemento: "Persona", forma: "cara",
+      // Misma forma que las cuadrículas: la cara de cada actor es el fotograma vertical (9:16) de su video.
+      ninguno: "Ninguna", elemento: "Persona", forma: "miniatura",
     }),
     convencio: Object.freeze({
       titulo: "Si este video te llegara a tu celular, ¿harías lo que te pide?", subtitulo: "Marca los videos en los que sí.",
