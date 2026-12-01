@@ -4,16 +4,17 @@
 // - listar_miniaturas: { miniaturas: [{ video_id, miniatura_url }] } para la vista previa del panel.
 // - preparar_video { video_id, imagen }: con el fotograma del video (generado en el panel) completa lo que
 //   falte: la miniatura (si miniatura_ruta es null, o la reemplaza si es de respaldo) y el actor interno con
-//   una copia de la miniatura como cara, creado y enlazado en videos.actor_id (si actor_id es null). Nunca reemplaza un
-//   fotograma ni un actor existentes. Responde { ok, miniatura: "creada"|"reemplazada"|"existente",
+//   una copia de la miniatura como cara (caras/<uuid>), enlazado en videos.actor_id. Si el video tenía un actor
+//   viejo (no "auto-…"), lo cambia por el interno y borra el viejo (respuestas_conoce, fila y cara). Nunca
+//   reemplaza un fotograma ni un actor interno existentes. Responde { ok, miniatura: "creada"|"reemplazada"|"existente",
 //   actor: "creado"|"existente" }; 404 si el video no existe.
 // - respaldar_miniatura { video_id, imagen }: si el video no tiene miniatura y su fotograma no se pudo sacar,
-//   guarda la imagen (su foto de perfil, preparada en el panel) en miniaturas/respaldo/ y, si no tiene actor,
-//   crea su actor interno. Responde { ok, miniatura: "creada"|"existente", actor: "creado"|"existente" }.
+//   guarda la imagen (su foto de perfil, preparada en el panel) en miniaturas/respaldo/ y, si no tiene su
+//   actor interno, lo crea igual que preparar_video. Responde { ok, miniatura: "creada"|"existente", actor: "creado"|"existente" }.
 // - revisar_actores: vista previa, sin cambios: { actores_viejos: [{ alias, videos }], respuestas_conoce,
 //   videos_con_actor_viejo, videos_sin_miniatura, actores_internos_a_crear } (ver actores-internos.ts).
-// - reemplazar_actores: borra los actores viejos (enlaces, respuestas_conoce, filas y caras) y crea el actor
-//   interno de cada video con miniatura. { ok, enlaces_quitados, respuestas_conoce_borradas, actores_borrados,
+// - reemplazar_actores: liga cada video con miniatura a su actor interno (nuevo, con copia de la miniatura) y
+//   luego borra los actores viejos (respuestas_conoce, filas y caras). { ok, enlaces_quitados, respuestas_conoce_borradas, actores_borrados,
 //   caras_borradas, actores_internos_creados, videos_sin_miniatura, fallas }.
 // - listar_clasificacion: { clasificacion: [{ video_id, origen, tipo }] } de los videos ya clasificados.
 // - fijar_clasificacion { video_id, origen: "real" | "ia", tipo: "ingenieria_social" | "normal" }: inserta o
@@ -123,7 +124,7 @@ class AccionesDeReconocimiento {
     return [200, { ok: true, miniatura, actor }];
   }
 
-  /** Miniatura de respaldo: solo si el video no tiene ninguna. Si no tiene actor, crea su actor interno. */
+  /** Miniatura de respaldo: solo si el video no tiene ninguna. Asegura su actor interno. */
   async #respaldarMiniatura(videoRecibido: unknown, imagenRecibida: unknown): Promise<Resultado> {
     const id = uuid(videoRecibido);
     if (!id) return INVALIDA;
@@ -139,13 +140,19 @@ class AccionesDeReconocimiento {
   }
 
   /**
-   * Crea el actor interno del video (cara = copia de su miniatura) si tiene miniatura y aún no tiene actor.
-   * Devuelve "creado" o "existente" (ya tenía, no tiene miniatura, u otro lo enlazó a la vez).
+   * Deja el video con su actor interno (cara = copia de su miniatura) si tiene miniatura. Si tenía un actor viejo
+   * (manual o de otro video), cambia el enlace al interno y borra el viejo con sus respuestas de «¿conoces?» y su
+   * cara si ningún otro video lo usa. Devuelve "creado" o "existente" (ya lo tenía, no tiene miniatura, u otro
+   * cambió el enlace a la vez). Un viejo que no se pudo borrar no falla la petición: lo termina reemplazar_actores.
    */
   async #actorInterno(id: string): Promise<"creado" | "existente"> {
     const video = await this.#videos.leer(id);
-    if (!video?.miniatura_ruta || video.actor_id) return "existente";
-    return (await this.#reemplazo.crearInterno(video)) ? "creado" : "existente";
+    if (!video) return "existente";
+    const estado = await this.#reemplazo.asegurarInterno(video);
+    if (estado === "creado" && video.actor_id) {
+      await this.#reemplazo.borrarSiViejo(video.actor_id).catch((e) => CanalHttp.registrarError(FUNCION, e));
+    }
+    return estado;
   }
 
   /** Guarda la ruta nueva; si no se pudo (o falló), borra el objeto recién subido. */

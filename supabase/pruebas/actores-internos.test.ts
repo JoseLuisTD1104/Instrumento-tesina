@@ -15,7 +15,7 @@ const cara = (id: string) => `caras/${id.replace("b", "c")}.jpg`;
 const mini = (id: string) => `miniaturas/${id.replace("a", "d")}.jpg`;
 
 type Fila = Record<string, unknown>;
-let actores: Fila[], videos: Fila[], conoce: Fila[], copiados: string[][], borradosStorage: string[];
+let actores: Fila[], videos: Fila[], conoce: Fila[], copiados: string[][], borradosStorage: string[], fallarCopia: boolean;
 function reiniciar() {
   actores = [
     { id: A, alias: "Actor A", cara_ruta: cara(A) }, // manual, en V1
@@ -37,7 +37,7 @@ function reiniciar() {
     { codigo_participante: "P-AAAAAAAA", actor_id: I3, conoce: true },
     { codigo_participante: "P-AAAAAAAA", actor_id: I9, conoce: false },
   ];
-  copiados = []; borradosStorage = [];
+  copiados = []; borradosStorage = []; fallarCopia = false;
 }
 
 function coincide(f: Fila, p: URLSearchParams) {
@@ -55,10 +55,12 @@ globalThis.fetch = (async (entrada: string | URL | Request, init?: RequestInit) 
   const url = new URL(String(entrada));
   const metodo = init?.method ?? "GET";
   const cuerpo = init?.body ? JSON.parse(String(init.body)) : null;
+  if (url.pathname === "/storage/v1/object/copy" && fallarCopia) return new Response("{}", { status: 500 });
   if (url.pathname === "/storage/v1/object/copy") { copiados.push([cuerpo.sourceKey, cuerpo.destinationKey]); return Response.json({}); }
   if (url.pathname === "/storage/v1/object/reconocimiento" && metodo === "DELETE") { borradosStorage.push(...cuerpo.prefixes); return Response.json([]); }
   const tabla = url.pathname.replace("/rest/v1/", "");
   const filas = { actores, videos, respuestas_conoce: conoce }[tabla]!;
+  if (metodo === "POST" && tabla === "actores" && actores.some((a) => a.alias === cuerpo.alias)) return new Response("{}", { status: 409 });
   const sel = filas.filter((f) => coincide(f, url.searchParams));
   if (metodo === "GET") {
     if (new Headers(init?.headers).get("Prefer") === "count=exact") {
@@ -105,7 +107,7 @@ await prueba("revisar: dice qué se pierde y no cambia nada", async () => {
 await prueba("reemplazar: borra viejos (filas, fotos y respuestas) y crea un interno por video con miniatura", async () => {
   const r = await new ReemplazoDeActores(servicio).reemplazar();
   assert.deepEqual(r, {
-    enlaces_quitados: 2, respuestas_conoce_borradas: 4, actores_borrados: 4, caras_borradas: 4,
+    enlaces_quitados: 1, respuestas_conoce_borradas: 4, actores_borrados: 4, caras_borradas: 4,
     actores_internos_creados: 2, videos_sin_miniatura: 1, fallas: [],
   });
   // Fotos viejas fuera de Storage; ninguna miniatura borrada.
@@ -130,6 +132,75 @@ await prueba("reemplazar es repetible: la segunda vez no hay nada que hacer", as
   assert.equal(r.actores_internos_a_crear, 0);
   const otra = await new ReemplazoDeActores(servicio).reemplazar();
   assert.equal(otra.actores_borrados + otra.actores_internos_creados + otra.enlaces_quitados, 0);
+});
+
+await prueba("caso real: videos 5–7 con Actor A/B/C pasan a auto-… con copia de su miniatura; 8 y 9 intactos", async () => {
+  const [V5, V6, V7, V8, V9] = [5, 6, 7, 8, 9].map((n) => u("e", n));
+  const [I8, I9b] = [8, 9].map((n) => u("f", n));
+  actores = [
+    { id: A, alias: "Actor A", cara_ruta: "caras/7371e7a2-c338-4801-931b-55753be92bb4.jpg" },
+    { id: B, alias: "Actor B", cara_ruta: "caras/f1030887-8529-4b52-9d47-590ca8c7cf0b.jpg" },
+    { id: C, alias: "Actor C", cara_ruta: "caras/c0665cbd-36d8-4b2d-908a-365d558115a9.jpg" },
+    { id: I8, alias: aliasInterno(V8), cara_ruta: cara(I8) },
+    { id: I9b, alias: aliasInterno(V9), cara_ruta: cara(I9b) },
+  ];
+  videos = [
+    { id: V5, actor_id: C, miniatura_ruta: mini(V5) }, { id: V6, actor_id: B, miniatura_ruta: mini(V6) },
+    { id: V7, actor_id: A, miniatura_ruta: mini(V7) }, { id: V8, actor_id: I8, miniatura_ruta: mini(V8) },
+    { id: V9, actor_id: I9b, miniatura_ruta: mini(V9) },
+  ];
+  conoce = [{ actor_id: A }, { actor_id: B }, { actor_id: C }, { actor_id: I8 }];
+  const r = await new ReemplazoDeActores(servicio).reemplazar();
+  assert.equal(r.actores_internos_creados, 3);
+  assert.equal(r.actores_borrados, 3);
+  assert.equal(r.respuestas_conoce_borradas, 3);
+  assert.deepEqual(r.fallas, []);
+  assert.deepEqual(borradosStorage.sort(), [
+    "caras/7371e7a2-c338-4801-931b-55753be92bb4.jpg", "caras/c0665cbd-36d8-4b2d-908a-365d558115a9.jpg",
+    "caras/f1030887-8529-4b52-9d47-590ca8c7cf0b.jpg",
+  ]);
+  for (const v of videos) {
+    const a = actores.find((x) => x.id === v.actor_id)!;
+    assert.equal(a.alias, aliasInterno(v.id as string));
+    assert.match(String(a.cara_ruta), /^caras\/[0-9a-f-]{36}\.jpg$/);
+  }
+  assert.equal(videos.find((v) => v.id === V8)!.actor_id, I8);
+  assert.deepEqual(copiados.map(([o]) => o).sort(), [mini(V5), mini(V6), mini(V7)].sort());
+  assert.deepEqual(conoce.map((f) => f.actor_id), [I8]);
+});
+
+await prueba("si no se puede copiar la miniatura, el video conserva su actor viejo y este no se borra", async () => {
+  fallarCopia = true;
+  const r = await new ReemplazoDeActores(servicio).reemplazar();
+  assert.ok(r.fallas.includes("actor_interno_no_creado"));
+  assert.ok(r.fallas.includes("actor_en_uso"));
+  assert.equal(videos.find((v) => v.id === V1)!.actor_id, A, "nunca queda sin actor a la mitad");
+  assert.ok(actores.some((a) => a.id === A));
+  assert.ok(conoce.some((f) => f.actor_id === A), "las respuestas de un actor en uso no se tocan");
+});
+
+await prueba("un interno suelto con el mismo alias se borra antes de crear el nuevo", async () => {
+  const suelto = u("b", 7);
+  actores.push({ id: suelto, alias: aliasInterno(V1), cara_ruta: cara(suelto) });
+  const r = await new ReemplazoDeActores(servicio).reemplazar();
+  assert.deepEqual(r.fallas, []);
+  const a = actores.find((x) => x.id === videos.find((v) => v.id === V1)!.actor_id)!;
+  assert.equal(a.alias, aliasInterno(V1));
+  assert.notEqual(a.id, suelto);
+});
+
+await prueba("asegurarInterno + borrarSiViejo: cambia un video y borra su viejo solo si quedó libre", async () => {
+  const rem = new ReemplazoDeActores(servicio);
+  const v1 = videos.find((v) => v.id === V1)!;
+  assert.equal(await rem.asegurarInterno({ ...v1 } as never), "creado");
+  assert.equal(await rem.borrarSiViejo(A), true);
+  assert.ok(!actores.some((a) => a.id === A));
+  assert.ok(!conoce.some((f) => f.actor_id === A));
+  assert.deepEqual(borradosStorage, [cara(A)]);
+  // Un interno en uso no se borra; tampoco se vuelve a crear.
+  const nuevo = v1.actor_id as string;
+  assert.equal(await rem.borrarSiViejo(nuevo), false);
+  assert.equal(await rem.asegurarInterno({ ...v1 } as never), "existente");
 });
 
 console.log(fallas ? `\n${fallas} prueba(s) fallaron` : "\nTodas las pruebas pasaron");

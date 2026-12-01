@@ -203,18 +203,18 @@ export class VideosDeReconocimiento {
   }
 
   /**
-   * Enlaza el actor solo si el video sigue sin actor (no pisa un enlace existente). true si lo enlazó.
-   * Lanza ErrorConflicto si el actor ya está en otro video (índice único de videos.actor_id).
+   * Cambia videos.actor_id de `anterior` (null = sin actor) a `nuevo` solo si sigue siendo `anterior`: no pisa
+   * un cambio simultáneo. true si lo cambió. Lanza ErrorConflicto si `nuevo` ya está en otro video (índice único).
    */
-  async asignarActorSiFalta(id: string, actorId: string): Promise<boolean> {
-    const filas = await this.#servicio.actualizar("videos", { id: `eq.${id}`, actor_id: "is.null", select: "id" }, { actor_id: actorId });
+  async cambiarActorSi(id: string, anterior: string | null, nuevo: string | null): Promise<boolean> {
+    const filas = await this.#servicio.actualizar("videos",
+      { id: `eq.${id}`, actor_id: anterior === null ? "is.null" : `eq.${anterior}`, select: "id" }, { actor_id: nuevo });
     return filas.length === 1;
   }
 
-  /** Quita el actor solo si sigue siendo `actorId` (no pisa un cambio simultáneo). true si lo quitó. */
+  /** Quita el actor solo si sigue siendo `actorId`. true si lo quitó. */
   async quitarActorSi(id: string, actorId: string): Promise<boolean> {
-    const filas = await this.#servicio.actualizar("videos", { id: `eq.${id}`, actor_id: `eq.${actorId}`, select: "id" }, { actor_id: null });
-    return filas.length === 1;
+    return await this.cambiarActorSi(id, actorId, null);
   }
 }
 

@@ -24,7 +24,7 @@ prueba("la confirmación nombra los actores, las respuestas que se borran y los 
   });
   assert.match(texto, /Se borrarán 2 actor\(es\) viejo\(s\) con sus fotos: «Actor A», «Actor C» \(sin video\)\./);
   assert.match(texto, /Se borrarán 7 respuesta\(s\) de «¿conoces\?»/);
-  assert.match(texto, /Se quitará el actor de 1 video\(s\)\./);
+  assert.match(texto, /1 video\(s\) cambiarán su actor viejo por su actor interno/);
   assert.match(texto, /Se crearán 3 actor\(es\) interno\(s\)/);
   assert.match(texto, /2 video\(s\) no tienen miniatura: no saldrán en «¿conoces\?»\./);
   assert.match(texto, /No se puede deshacer\.$/);
@@ -47,6 +47,13 @@ prueba("el resultado dice qué se borró y las fallas, sin ocultarlas", () => {
   });
   assert.match(mal, /1 video\(s\) sin miniatura no salen en «¿conoces\?»\./);
   assert.match(mal, /Fallas: caras_no_borradas, actor_en_uso\. Vuelve a pulsar el botón/);
+});
+
+prueba("«Forzar miniaturas» solo avisa del reemplazo de actores si hubo algo", () => {
+  const nada = { actores_borrados: 0, caras_borradas: 0, respuestas_conoce_borradas: 0, actores_internos_creados: 0, enlaces_quitados: 0, videos_sin_miniatura: 2, fallas: [] };
+  assert.equal(PestanaAdministrar.huboCambios(nada), false);
+  assert.equal(PestanaAdministrar.huboCambios({ ...nada, actores_internos_creados: 3 }), true);
+  assert.equal(PestanaAdministrar.huboCambios({ ...nada, fallas: ["actor_en_uso"] }), true);
 });
 
 console.log(fallas ? `\n${fallas} prueba(s) fallaron` : "\nTodas las pruebas pasaron");

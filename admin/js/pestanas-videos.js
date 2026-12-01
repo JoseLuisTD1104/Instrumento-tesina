@@ -365,23 +365,58 @@ class PestanaAdministrar {
   /**
    * "Forzar miniaturas": TODOS los videos sin miniatura (publicados o no) y los que tienen miniatura de respaldo
    * intentan su fotograma con reintentos (1 s, 0.5 s, 2 s, 0.1 s). Sin respaldo: el que no sale se lista.
+   * Después, cada video con miniatura queda ligado a su actor interno «auto-…» y se borran los actores viejos
+   * (#ligarActoresInternos).
    */
   async #forzarMiniaturas() {
+    if (this.#ocupado) return;
     const objetivo = this.#videos.filter((v) => ServicioDeMiniaturas.sinFotograma(v));
-    if (!objetivo.length) {
+    if (objetivo.length) {
+      await this.#procesar(objetivo, "Forzar miniaturas", async (video) => {
+        await this.#miniaturas.forzar(video);
+        return {};
+      });
+    } else {
       this.#informe.iniciar(0, "Forzar miniaturas");
       this.#informe.terminar();
-      return;
     }
-    await this.#procesar(objetivo, "Forzar miniaturas", async (video) => {
-      await this.#miniaturas.forzar(video);
-      return {};
-    });
+    await this.#ligarActoresInternos();
+  }
+
+  /**
+   * Sin confirmación (los actores viejos son de prueba): el servidor liga cada video con miniatura a su actor
+   * interno (cara = copia de la miniatura) y borra los actores viejos con sus fotos y sus respuestas de
+   * «¿conoces?». Si no había nada que hacer, no dice nada.
+   */
+  async #ligarActoresInternos() {
+    if (this.#ocupado) return;
+    this.#ocupado = true;
+    this.#botonForzar.disabled = true;
+    this.#botonActores.disabled = true;
+    let hecho;
+    try {
+      hecho = await this.#reconocimientoCliente.reemplazarActores();
+    } catch (e) {
+      PanelFormato.mensaje(this.#mensajeLista, PanelFormato.errorVisible(e, "No se pudo ligar los videos a sus actores internos."), "error");
+      return;
+    } finally {
+      this.#ocupado = false;
+      this.#botonForzar.disabled = false;
+      this.#botonActores.disabled = false;
+    }
+    if (!PestanaAdministrar.huboCambios(hecho)) return;
+    await this.#cargar({ completar: false });
+    PanelFormato.mensaje(this.#mensajeLista, PestanaAdministrar.textoResultado(hecho), hecho.fallas.length ? "error" : "exito");
+  }
+
+  /** true si reemplazar_actores cambió o intentó algo que haya que mostrar. */
+  static huboCambios(h) {
+    return Boolean(h.actores_borrados || h.actores_internos_creados || h.enlaces_quitados || h.respuestas_conoce_borradas || h.fallas.length);
   }
 
   /**
    * "Reemplazar actores viejos": primero muestra qué se perdería (vista previa del servidor), pide confirmación
-   * y solo entonces borra los actores viejos y crea el actor interno de cada video con miniatura.
+   * y solo entonces liga cada video con miniatura a su actor interno y borra los actores viejos.
    */
   async #reemplazarActores() {
     if (this.#ocupado) return;
@@ -418,7 +453,7 @@ class PestanaAdministrar {
       const nombres = r.actores_viejos.map((a) => `«${a.alias}»${a.videos ? "" : " (sin video)"}`).join(", ");
       partes.push(`Se borrarán ${r.actores_viejos.length} actor(es) viejo(s) con sus fotos: ${nombres}.`);
       partes.push(`Se borrarán ${r.respuestas_conoce} respuesta(s) de «¿conoces?» que apuntan a ellos.`);
-      partes.push(`Se quitará el actor de ${r.videos_con_actor_viejo} video(s).`);
+      partes.push(`${r.videos_con_actor_viejo} video(s) cambiarán su actor viejo por su actor interno (los que no tengan miniatura quedarán sin actor).`);
     }
     partes.push(`Se crearán ${r.actores_internos_a_crear} actor(es) interno(s), uno por video, con su miniatura.`);
     if (r.videos_sin_miniatura) partes.push(`${r.videos_sin_miniatura} video(s) no tienen miniatura: no saldrán en «¿conoces?».`);
