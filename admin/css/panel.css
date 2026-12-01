@@ -585,3 +585,14 @@ dialog .acciones { margin-top: 16px; }
 .datos-paginacion .btn-sec { padding: 6px 12px; font-size: 13px; }
 .datos-paginacion select { min-width: 0; }
 
+
+/* ---------- Informe de miniaturas en "Administrar videos" ---------- */
+.informe-miniaturas {
+  margin: 0 0 14px; padding: 12px 14px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.informe-miniaturas[hidden] { display: none; }
+.informe-avance { margin: 0; font-weight: 700; }
+.informe-lista { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 8px; }
+.informe-lista > li { color: #ffd58a; }
+.informe-lista ul { margin: 4px 0 0; padding-left: 16px; color: var(--text-dim); font-size: 13px; overflow-wrap: anywhere; }

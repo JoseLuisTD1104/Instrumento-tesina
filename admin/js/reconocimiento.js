@@ -16,6 +16,8 @@ class ClienteReconocimiento {
     alias_repetido: "Ya existe un actor interno para ese video, pero no está enlazado. Revisa la tabla actores.",
     no_encontrado: "El video ya no existe. Recarga la lista.",
     actor_ya_asignado: "Otro video ya tiene ese actor. Recarga e intenta de nuevo.",
+    // Una versión vieja de la función no conoce preparar_video ni respaldar_miniatura y responde esto.
+    solicitud_invalida: "La función admin-reconocimiento rechazó la acción: probablemente no está desplegada su última versión.",
   });
 
   #cliente;
@@ -36,7 +38,9 @@ class ClienteReconocimiento {
       const estado = error.context?.status;
       if (estado === 401) throw new ErrorPanel("El servidor no reconoce tu sesión de administrador. Vuelve a iniciar sesión.");
       const cuerpo = await error.context?.json?.().catch(() => null);
-      throw new ErrorPanel(ClienteReconocimiento.MENSAJES[cuerpo?.error] ?? "El servidor no pudo completar la operación.");
+      if (estado === 404 && !cuerpo?.error) throw new ErrorPanel("La función admin-reconocimiento no está desplegada en Supabase.");
+      throw new ErrorPanel(ClienteReconocimiento.MENSAJES[cuerpo?.error]
+        ?? `El servidor no pudo completar la operación${estado ? ` (HTTP ${estado}${cuerpo?.error ? `, ${cuerpo.error}` : ""})` : ""}.`);
     }
     return data;
   }

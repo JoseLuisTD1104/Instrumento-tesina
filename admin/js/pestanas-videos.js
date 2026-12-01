@@ -159,7 +159,8 @@ class PestanaSubir {
       captura = await this.#miniaturas.capturarDeArchivo(video);
     } catch (e) {
       this.#mostrarProgreso(null);
-      PanelFormato.mensaje(this.#mensaje, `No se subió el video. ${PanelFormato.errorVisible(e, "No se pudo sacar la miniatura.")}`, "error");
+      const detalle = e instanceof FallaDeMiniatura ? e.detalle().join(" · ") : PanelFormato.errorVisible(e, "No se pudo sacar la miniatura.");
+      PanelFormato.mensaje(this.#mensaje, `No se subió el video porque no se pudo sacar su miniatura. ${detalle}`, "error");
       this.#bloquear(false);
       return;
     }
@@ -179,7 +180,7 @@ class PestanaSubir {
       this.#mostrarProgreso(100);
       this.#volverAlInicio();
       PanelFormato.mensaje(this.#resultado, sinPreparar
-        ? `Se subió «${textos.titulo}», pero no se guardó su fotograma. Usa "Preparar videos" en "Administrar videos".`
+        ? `Se subió «${textos.titulo}», pero no se guardó su fotograma. Usa "Forzar miniaturas" en "Administrar videos".`
         : `Se subió «${textos.titulo}» con su fotograma y su actor interno. Ya aparece en "Administrar videos".`, sinPreparar ? "error" : "exito");
       this.#alSubir();
     } catch (e) {
@@ -235,6 +236,8 @@ class PestanaAdministrar {
   #botonDeshacer = document.getElementById("editar-deshacer");
   #botonVolver = document.getElementById("editar-volver");
   #botonRecargar = document.getElementById("admin-recargar");
+  #botonForzar = document.getElementById("admin-forzar");
+  #informe = new InformeDeMiniaturas(document.getElementById("admin-informe"));
   #video = document.getElementById("editar-video");
 
   /**
@@ -255,6 +258,7 @@ class PestanaAdministrar {
     this.#botonDeshacer.addEventListener("click", () => { this.#form.restaurar(); PanelFormato.mensaje(this.#mensajeEditar, ""); });
     this.#botonVolver.addEventListener("click", () => this.#volver());
     this.#botonRecargar.addEventListener("click", () => this.#cargar());
+    this.#botonForzar.addEventListener("click", () => this.#forzarMiniaturas());
     // La vista previa usa una URL firmada de 10 minutos: si caduca, se pide otra una vez.
     this.#video.addEventListener("error", () => {
       const video = this.#editando;
@@ -337,46 +341,67 @@ class PestanaAdministrar {
   }
 
   /**
-   * Sin pulsar nada: a cada video sin miniatura, con miniatura de respaldo o sin actor interno le intenta sacar
-   * el fotograma del segundo 1 desde Storage, de uno en uno. Si el navegador no puede abrir el video y no tiene
-   * miniatura, usa su foto de perfil como respaldo (marcada en la lista). Nunca toca lo que ya está bien. Al
-   * final recarga la lista sin volver a intentarlo y dice qué pasó con cada uno.
+   * Sin pulsar nada (al cargar la lista): cada video sin miniatura, con miniatura de respaldo o sin actor interno
+   * intenta su fotograma; si el navegador no puede abrirlo y no tiene miniatura, queda con la foto de perfil como
+   * respaldo. Todo lo que no salió como fotograma se lista en el informe con su motivo y su códec.
    */
   async #completarPendientes() {
-    if (this.#ocupado) return;
     const pendientes = this.#videos.filter((v) => ServicioDeMiniaturas.pendiente(v));
     if (!pendientes.length) return;
+    await this.#procesar(pendientes, "Preparando miniaturas", async (video) => {
+      const r = await this.#miniaturas.completar(video);
+      if (r.estado === "respaldo") return { falla: r.falla, nota: "quedó con miniatura de respaldo (foto de perfil)", cambio: true };
+      if (r.estado === "sin_fotograma") return { falla: r.falla, nota: "conserva su miniatura actual, sin fotograma nuevo" };
+      return {};
+    });
+  }
+
+  /**
+   * "Forzar miniaturas": TODOS los videos sin miniatura (publicados o no) y los que tienen miniatura de respaldo
+   * intentan su fotograma con reintentos (1 s, 0.5 s, 2 s, 0.1 s). Sin respaldo: el que no sale se lista.
+   */
+  async #forzarMiniaturas() {
+    const objetivo = this.#videos.filter((v) => ServicioDeMiniaturas.sinFotograma(v));
+    if (!objetivo.length) {
+      this.#informe.iniciar(0, "Forzar miniaturas");
+      this.#informe.terminar();
+      return;
+    }
+    await this.#procesar(objetivo, "Forzar miniaturas", async (video) => {
+      await this.#miniaturas.forzar(video);
+      return {};
+    });
+  }
+
+  /**
+   * Procesa los videos de uno en uno con el avance en vivo. tarea(video) devuelve {} si quedó con fotograma o
+   * { falla, nota, cambio? } si quedó otra cosa (cambio: se guardó algo, p. ej., el respaldo); si lanza, el video
+   * queda sin miniatura y se lista. Ninguno se salta.
+   */
+  async #procesar(videos, titulo, tarea) {
+    if (this.#ocupado) return;
     this.#ocupado = true;
     this.#botonRecargar.disabled = true;
-    const resultado = { fotograma: [], respaldo: [], sin_fotograma: [], error: [] };
-    let ultimoError = null;
+    this.#botonForzar.disabled = true;
+    this.#informe.iniciar(videos.length, titulo);
+    let cambios = false;
     try {
-      for (const [i, video] of pendientes.entries()) {
-        PanelFormato.mensaje(this.#mensajeLista, `Preparando miniaturas… ${i + 1} de ${pendientes.length}`);
+      for (const video of videos) {
         try {
-          resultado[await this.#miniaturas.completar(video)].push(video);
+          const { falla, nota, cambio = false } = await tarea(video);
+          if (falla) this.#informe.falla(video, falla, nota); else this.#informe.lista();
+          cambios ||= !falla || cambio;
         } catch (e) {
-          resultado.error.push(video);
-          ultimoError = e;
+          this.#informe.falla(video, e, "quedó SIN miniatura");
         }
       }
     } finally {
       this.#ocupado = false;
       this.#botonRecargar.disabled = false;
+      this.#botonForzar.disabled = false;
     }
-    if (resultado.fotograma.length || resultado.respaldo.length) await this.#cargar({ completar: false });
-    PanelFormato.mensaje(this.#mensajeLista, PestanaAdministrar.#resumen(resultado, ultimoError),
-      resultado.error.length || resultado.respaldo.length || resultado.sin_fotograma.length ? "error" : "exito");
-  }
-
-  static #resumen({ fotograma, respaldo, sin_fotograma: sinFotograma, error }, ultimoError) {
-    const nombres = (lista) => lista.map((v) => (Number.isInteger(v.numero_video) ? `N.º ${v.numero_video}` : `«${v.titulo}»`)).join(", ");
-    const partes = [];
-    if (fotograma.length) partes.push(`Fotograma generado: ${nombres(fotograma)}.`);
-    if (respaldo.length) partes.push(`Con miniatura de respaldo (el navegador no pudo abrir el video): ${nombres(respaldo)}.`);
-    if (sinFotograma.length) partes.push(`Sin fotograma todavía (conservan su miniatura actual): ${nombres(sinFotograma)}.`);
-    if (error.length) partes.push(`No se pudieron preparar: ${nombres(error)}. ${PanelFormato.errorVisible(ultimoError, "")}`.trim());
-    return partes.join(" ");
+    if (cambios) await this.#cargar({ completar: false });
+    this.#informe.terminar();
   }
 
   async #alternarPublicacion(video, boton) {
