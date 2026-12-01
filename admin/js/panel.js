@@ -25,11 +25,11 @@ class PanelPage {
     this.#guardia = new GuardiaDeSesion(this.#auth, subidas, new AvisoDeSesion(document.getElementById("dialogo-sesion")));
     const repo = new VideoRepositorio(this.#auth.clienteSupabase(), window.CORTO_CONFIG, subidas);
     const dialogos = new Dialogos();
-    const subir = new PestanaSubir(repo, dialogos);
     const reconocimiento = new ClienteReconocimiento(this.#auth.clienteSupabase());
-    const preparador = new PreparadorDeImagen();
-    const controles = new ControlesDeReconocimiento(reconocimiento, preparador);
-    this.#administrar = new PestanaAdministrar(repo, dialogos, controles);
+    const miniaturas = new ServicioDeMiniaturas(new GeneradorDeMiniatura(), reconocimiento, repo);
+    const subir = new PestanaSubir(repo, dialogos, miniaturas);
+    const controles = new ControlesDeReconocimiento(reconocimiento);
+    this.#administrar = new PestanaAdministrar(repo, dialogos, controles, miniaturas);
     const recortador = new RecortadorDeCara(document.getElementById("dialogo-recorte"));
     this.#actores = new PestanaActores(reconocimiento, recortador, dialogos);
     subir.alSubir(() => this.#administrar.marcarDesactualizada());

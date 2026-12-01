@@ -4,8 +4,8 @@
  * Material de reconocimiento: actores (alias y cara), el actor de cada video y su miniatura. Todo pasa por la
  * Edge Function "admin-reconocimiento" (solo administrador): el panel nunca escribe directo en Storage ni en
  * la tabla actores. Cada actor está en un solo video (índice único en la base). Antes de subir, la cara se
- * recorta en el navegador a 360 × 480 px (3:4) y la miniatura se reduce a 480 px en su lado mayor; ambas se
- * convierten a JPEG (calidad 0.8). Todo texto se pinta con textContent.
+ * recorta en el navegador a 360 × 480 px (3:4) y se convierte a JPEG (calidad 0.8). La miniatura de cada video
+ * no se sube a mano: la genera miniaturas.js desde el propio video. Todo texto se pinta con textContent.
  */
 
 /** Llamadas a "admin-reconocimiento" con mensajes claros para el administrador (sin datos internos). */
@@ -115,30 +115,6 @@ class CodificadorJpeg {
     for (let i = 0; i < bytes.length; i += 0x8000) binario += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     return btoa(binario);
   }
-}
-
-/** Miniaturas de video: reducidas a 480 px en su lado mayor y convertidas a JPEG. */
-class PreparadorDeImagen {
-  static LADO_MAXIMO = 480;
-
-  async preparar(archivo) {
-    const mapa = await CodificadorJpeg.abrir(archivo);
-    try {
-      const escala = Math.min(1, PreparadorDeImagen.LADO_MAXIMO / Math.max(mapa.width, mapa.height));
-      const lienzo = document.createElement("canvas");
-      lienzo.width = Math.max(1, Math.round(mapa.width * escala));
-      lienzo.height = Math.max(1, Math.round(mapa.height * escala));
-      const ctx = lienzo.getContext("2d");
-      ctx.fillStyle = "#fff"; // JPEG no tiene transparencia
-      ctx.fillRect(0, 0, lienzo.width, lienzo.height);
-      ctx.drawImage(mapa, 0, 0, lienzo.width, lienzo.height);
-      return await CodificadorJpeg.codificar(lienzo);
-    } finally {
-      mapa.close();
-    }
-  }
-
-  liberar(vista) { CodificadorJpeg.liberar(vista); }
 }
 
 /**
@@ -300,22 +276,19 @@ class RecortadorDeCara {
 
 /**
  * Controles de reconocimiento de cada fila de "Administrar videos": número permanente ("N.º 7"), selector de
- * actor, subida de miniatura con vista previa y la advertencia "Falta actor o miniatura" en los publicados.
+ * actor, la miniatura generada desde el video (miniaturas.js) y la advertencia "Falta actor" en los publicados.
  * También conecta el origen y el tipo de cada video (ControlesDeClasificacion).
  */
 class ControlesDeReconocimiento {
   #cliente;
-  #preparador;
   #clasificacion;
   #actores = [];
   #miniaturas = new Map();
-  #vistasLocales = new Set();
   #selectores = new Map(); // video_id → { selector, actual } de las filas pintadas
   #alCambiarAsignaciones = () => {};
 
-  constructor(cliente, preparador) {
+  constructor(cliente) {
     this.#cliente = cliente;
-    this.#preparador = preparador;
     this.#clasificacion = new ControlesDeClasificacion(cliente);
   }
 
@@ -323,8 +296,6 @@ class ControlesDeReconocimiento {
   alCambiarAsignaciones(callback) { this.#alCambiarAsignaciones = callback; }
 
   async cargar() {
-    for (const vista of this.#vistasLocales) this.#preparador.liberar(vista);
-    this.#vistasLocales.clear();
     this.#selectores.clear();
     const [actores, miniaturas] = await Promise.all([
       this.#cliente.listarActores(), this.#cliente.listarMiniaturas(), this.#clasificacion.cargar(),
@@ -338,30 +309,23 @@ class ControlesDeReconocimiento {
     const numero = fila.querySelector("[data-numero]");
     numero.textContent = Number.isInteger(video.numero_video) ? `N.º ${video.numero_video}` : "N.º —";
     const selector = fila.querySelector("[data-actor]");
-    const archivo = fila.querySelector("[data-miniatura-archivo]");
+    const caja = fila.querySelector("[data-miniatura-caja]");
     const previa = fila.querySelector("[data-miniatura-previa]");
-    const vacia = fila.querySelector("[data-miniatura-vacia]");
     const advertencia = fila.querySelector("[data-advertencia]");
     const estado = fila.querySelector("[data-estado-rec]");
     const etiqueta = `«${video.titulo}»`;
     selector.setAttribute("aria-label", `Actor de ${etiqueta}`);
     this.#clasificacion.conectar(fila, video);
-    archivo.setAttribute("aria-label", `Subir miniatura de ${etiqueta}`);
 
-    const actual = { actor_id: video.actor_id ?? null, miniatura_ruta: video.miniatura_ruta ?? null };
-    const pintarAdvertencia = () => {
-      advertencia.hidden = !(video.publicado && (!actual.actor_id || !actual.miniatura_ruta));
-    };
-    const ponerVista = (url) => {
-      previa.hidden = !url;
-      vacia.hidden = Boolean(url);
-      if (url) previa.src = url; else previa.removeAttribute("src");
-    };
+    const url = this.#miniaturas.get(video.id) ?? null;
+    caja.hidden = !url;
+    previa.alt = `Miniatura de ${etiqueta}`;
+    if (url) previa.src = url;
 
+    const actual = { actor_id: video.actor_id ?? null };
+    const pintarAdvertencia = () => { advertencia.hidden = !(video.publicado && !actual.actor_id); };
     this.#selectores.set(video.id, { selector, actual });
     this.#pintarOpciones(video.id);
-    previa.alt = `Miniatura de ${etiqueta}`;
-    ponerVista(this.#miniaturas.get(video.id) ?? null);
     pintarAdvertencia();
 
     selector.addEventListener("change", async () => {
@@ -379,33 +343,6 @@ class ControlesDeReconocimiento {
       } finally {
         selector.disabled = false;
         this.#pintarTodasLasOpciones();
-        pintarAdvertencia();
-      }
-    });
-
-    archivo.addEventListener("change", async () => {
-      const elegido = archivo.files?.[0];
-      archivo.value = "";
-      if (!elegido) return;
-      const anterior = previa.hidden ? null : previa.src;
-      archivo.disabled = true;
-      PanelFormato.mensaje(estado, "Subiendo miniatura…");
-      let vista = null;
-      try {
-        const preparada = await this.#preparador.preparar(elegido);
-        vista = preparada.vista;
-        this.#vistasLocales.add(vista);
-        ponerVista(vista);
-        const ruta = await this.#cliente.subirMiniatura(video.id, preparada.base64);
-        actual.miniatura_ruta = ruta ?? "subida";
-        alActualizar({ miniatura_ruta: actual.miniatura_ruta });
-        PanelFormato.mensaje(estado, "Miniatura guardada.", "exito");
-      } catch (e) {
-        ponerVista(anterior);
-        if (vista) { this.#vistasLocales.delete(vista); this.#preparador.liberar(vista); }
-        PanelFormato.mensaje(estado, PanelFormato.errorVisible(e, "No se pudo subir la miniatura."), "error");
-      } finally {
-        archivo.disabled = false;
         pintarAdvertencia();
       }
     });

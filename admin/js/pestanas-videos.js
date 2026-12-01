@@ -18,10 +18,11 @@ async function subirImagenesDelFormulario(repo, imagenes, subidos, alProgreso) {
   return columnas;
 }
 
-/** Pestaña "Subir videos": elegir archivo, llenar datos, subir. */
+/** Pestaña "Subir videos": elegir archivo, llenar datos, subir. La miniatura sale del propio video. */
 class PestanaSubir {
   #repo;
   #dialogos;
+  #miniaturas;
   #form;
   #archivo = null;
   #enviando = false;
@@ -39,9 +40,11 @@ class PestanaSubir {
   #botonCancelar = document.getElementById("subir-cancelar");
   #botonDuplicar = document.getElementById("subir-duplicar");
 
-  constructor(repo, dialogos) {
+  /** miniaturas: ServicioDeMiniaturas (miniaturas.js). */
+  constructor(repo, dialogos, miniaturas) {
     this.#repo = repo;
     this.#dialogos = dialogos;
+    this.#miniaturas = miniaturas;
     this.#form = new FormularioVideo(document.getElementById("subir-campos"), repo, "subir");
   }
 
@@ -150,6 +153,17 @@ class PestanaSubir {
     };
     this.#mostrarProgreso(0);
 
+    // La miniatura se captura antes de subir nada: si el navegador no puede leer el video, no se sube.
+    let captura;
+    try {
+      captura = await this.#miniaturas.capturarDeArchivo(video);
+    } catch (e) {
+      this.#mostrarProgreso(null);
+      PanelFormato.mensaje(this.#mensaje, `No se subió el video. ${PanelFormato.errorVisible(e, "No se pudo sacar la miniatura.")}`, "error");
+      this.#bloquear(false);
+      return;
+    }
+
     try {
       const ext = await ValidadorVideo.validarVideo(video);
       const rutaVideo = this.#repo.nuevaRuta("", ext);
@@ -157,13 +171,19 @@ class PestanaSubir {
       subidos.push(["videos", rutaVideo]);
 
       const columnasImagen = await subirImagenesDelFormulario(this.#repo, imagenes, subidos, progreso);
-      await this.#repo.crear({ ...textos, ...columnasImagen, ...enlace, ruta_archivo: rutaVideo });
+      const creado = await this.#repo.crear({ ...textos, ...columnasImagen, ...enlace, ruta_archivo: rutaVideo });
 
+      // El video ya quedó guardado: si la miniatura falla, se genera después desde "Administrar videos".
+      const sinMiniatura = await this.#miniaturas.guardar(creado.id, captura).then(() => false, () => true);
+      captura = null;
       this.#mostrarProgreso(100);
       this.#volverAlInicio();
-      PanelFormato.mensaje(this.#resultado, `Se subió «${textos.titulo}». Ya aparece en "Administrar videos".`, "exito");
+      PanelFormato.mensaje(this.#resultado, sinMiniatura
+        ? `Se subió «${textos.titulo}», pero su miniatura no se guardó. Usa "Generar miniaturas faltantes" en "Administrar videos".`
+        : `Se subió «${textos.titulo}» con su miniatura. Ya aparece en "Administrar videos".`, sinMiniatura ? "error" : "exito");
       this.#alSubir();
     } catch (e) {
+      if (captura) CodificadorJpeg.liberar(captura.vista);
       // Si algo falla, se borran los archivos que sí alcanzaron a subirse.
       for (const [bucket, ruta] of subidos) await this.#repo.borrarArchivos(bucket, [ruta]);
       this.#mostrarProgreso(null);
@@ -195,6 +215,7 @@ class PestanaAdministrar {
   #repo;
   #dialogos;
   #reconocimiento;
+  #miniaturas;
   #form;
   #videos = [];
   #editando = null;
@@ -214,13 +235,18 @@ class PestanaAdministrar {
   #botonDeshacer = document.getElementById("editar-deshacer");
   #botonVolver = document.getElementById("editar-volver");
   #botonRecargar = document.getElementById("admin-recargar");
+  #botonMiniaturas = document.getElementById("admin-miniaturas");
   #video = document.getElementById("editar-video");
 
-  /** reconocimiento: ControlesDeReconocimiento (actor y miniatura por video, vía admin-reconocimiento). */
-  constructor(repo, dialogos, reconocimiento) {
+  /**
+   * reconocimiento: ControlesDeReconocimiento (actor y miniatura por video, vía admin-reconocimiento).
+   * miniaturas: ServicioDeMiniaturas, para los videos que aún no tienen miniatura.
+   */
+  constructor(repo, dialogos, reconocimiento, miniaturas) {
     this.#repo = repo;
     this.#dialogos = dialogos;
     this.#reconocimiento = reconocimiento;
+    this.#miniaturas = miniaturas;
     this.#form = new FormularioVideo(document.getElementById("editar-campos"), repo, "editar");
     this.#form.alCambiar(() => this.#actualizarBotones());
   }
@@ -230,6 +256,7 @@ class PestanaAdministrar {
     this.#botonDeshacer.addEventListener("click", () => { this.#form.restaurar(); PanelFormato.mensaje(this.#mensajeEditar, ""); });
     this.#botonVolver.addEventListener("click", () => this.#volver());
     this.#botonRecargar.addEventListener("click", () => this.#cargar());
+    this.#botonMiniaturas.addEventListener("click", () => this.#generarMiniaturasFaltantes());
     // La vista previa usa una URL firmada de 10 minutos: si caduca, se pide otra una vez.
     this.#video.addEventListener("error", () => {
       const video = this.#editando;
@@ -307,6 +334,40 @@ class PestanaAdministrar {
       this.#videos = this.#videos.map((v) => (v.id === video.id ? { ...v, ...cambios } : v));
     });
     return fila;
+  }
+
+  /** Genera, de uno en uno, la miniatura de cada video sin miniatura_ruta y recarga la lista. */
+  async #generarMiniaturasFaltantes() {
+    if (this.#ocupado) return;
+    const faltantes = this.#videos.filter((v) => !v.miniatura_ruta);
+    if (!faltantes.length) {
+      PanelFormato.mensaje(this.#mensajeLista, "Todos los videos ya tienen miniatura.", "exito");
+      return;
+    }
+    this.#ocupado = true;
+    this.#botonMiniaturas.disabled = true;
+    this.#botonRecargar.disabled = true;
+    const fallidos = [];
+    let ultimoError = null;
+    try {
+      for (const [i, video] of faltantes.entries()) {
+        PanelFormato.mensaje(this.#mensajeLista, `Generando miniaturas… ${i + 1} de ${faltantes.length}`);
+        try {
+          await this.#miniaturas.generarDesdeStorage(video);
+        } catch (e) {
+          fallidos.push(video.titulo);
+          ultimoError = e;
+        }
+      }
+    } finally {
+      this.#ocupado = false;
+      this.#botonMiniaturas.disabled = false;
+    }
+    await this.#cargar();
+    const hechas = faltantes.length - fallidos.length;
+    PanelFormato.mensaje(this.#mensajeLista, fallidos.length
+      ? `Se generaron ${hechas} de ${faltantes.length}. Faltan: ${fallidos.map((t) => `«${t}»`).join(", ")}. ${PanelFormato.errorVisible(ultimoError, "")}`
+      : `Se generaron ${hechas} miniatura(s).`, fallidos.length ? "error" : "exito");
   }
 
   async #alternarPublicacion(video, boton) {
