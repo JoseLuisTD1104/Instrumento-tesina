@@ -13,13 +13,12 @@ class PaletaLegible {
   }
 }
 
-/** Sección "Botón de enlace" del formulario: interruptor, texto, URL, color y vista previa. */
+/** Sección "Botón de enlace" del formulario: interruptor, texto, color y vista previa. */
 class EditorDeEnlace {
   #raiz;
   #activo;
   #campos;
   #texto;
-  #url;
   #selector;
   #hex;
   #contador;
@@ -35,14 +34,13 @@ class EditorDeEnlace {
     this.#activo = q("[data-enlace-activo]");
     this.#campos = q("[data-enlace-campos]");
     this.#texto = q("[data-enlace-texto]");
-    this.#url = q("[data-enlace-url]");
     this.#selector = q("[data-enlace-color]");
     this.#hex = q("[data-enlace-hex]");
     this.#contador = q("[data-enlace-contador]");
     this.#previa = q("[data-enlace-previa]");
     this.#previaTexto = q("[data-enlace-previa-texto]");
 
-    for (const [el, sufijo] of [[this.#activo, "activo"], [this.#texto, "texto"], [this.#url, "url"], [this.#selector, "color"]]) {
+    for (const [el, sufijo] of [[this.#activo, "activo"], [this.#texto, "texto"], [this.#selector, "color"]]) {
       el.id = `${prefijo}-enlace-${sufijo}`;
       const etiqueta = q(`label[data-para-enlace="${sufijo}"]`);
       if (etiqueta) etiqueta.htmlFor = el.id;
@@ -55,7 +53,6 @@ class EditorDeEnlace {
       this.#alCambiar();
     });
     this.#texto.addEventListener("input", () => { this.#error("texto", ""); this.#refrescar(); this.#alCambiar(); });
-    this.#url.addEventListener("input", () => { this.#error("url", ""); this.#alCambiar(); });
     this.#selector.addEventListener("input", () => { this.#ponerColor(this.#selector.value); });
     q("[data-enlace-aleatorio]").addEventListener("click", () => this.#ponerColor(PaletaLegible.alAzar()));
   }
@@ -63,26 +60,22 @@ class EditorDeEnlace {
   llenar(video) {
     this.#activo.checked = Boolean(video.enlace_activo);
     this.#texto.value = video.enlace_texto ?? "";
-    this.#url.value = video.enlace_url ?? "";
     this.#color = ValidadorEnlace.esColor(video.enlace_color) ? video.enlace_color.toUpperCase() : "";
-    for (const campo of ["texto", "url", "color"]) this.#error(campo, "");
+    for (const campo of ["texto", "color"]) this.#error(campo, "");
     this.#refrescar();
   }
 
-  /** Datos normalizados: { activo, texto, url, color }. */
+  /** Datos normalizados: { activo, texto, color }. */
   leer() {
-    return ValidadorEnlace.normalizar({
-      activo: this.#activo.checked, texto: this.#texto.value, url: this.#url.value, color: this.#color,
-    });
+    return ValidadorEnlace.normalizar({ activo: this.#activo.checked, texto: this.#texto.value, color: this.#color });
   }
 
   /** Muestra los errores solo si el botón está activo. Devuelve el primer campo con error o null. */
   validar() {
     const datos = this.leer();
     const errores = datos.activo ? ValidadorEnlace.errores(datos) : {};
-    for (const campo of ["texto", "url", "color"]) this.#error(campo, errores[campo] ?? "");
+    for (const campo of ["texto", "color"]) this.#error(campo, errores[campo] ?? "");
     if (errores.texto) return this.#texto;
-    if (errores.url) return this.#url;
     if (errores.color) return this.#selector;
     return null;
   }
@@ -110,7 +103,7 @@ class EditorDeEnlace {
   #error(campo, texto) {
     const caja = this.#raiz.querySelector(`[data-error-enlace="${campo}"]`);
     if (caja) caja.textContent = texto;
-    const el = { texto: this.#texto, url: this.#url, color: this.#selector }[campo];
+    const el = { texto: this.#texto, color: this.#selector }[campo];
     el.setAttribute("aria-invalid", texto ? "true" : "false");
   }
 }

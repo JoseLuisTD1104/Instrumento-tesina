@@ -597,8 +597,8 @@ class PantallaDeRegistro {
 /**
  * Botón de enlace estilo anuncio de un video. Aparece según el tiempo del propio video (currentTime):
  * invisible y sin poder pulsarse antes del segundo 8, degradado de opacidad del 8 al 10, y desde el 10
- * completo y pulsable. Completo, se queda visible el resto del video y en el bucle. Ya no abre ninguna
- * URL (enlace_url se ignora): al pulsarlo solo avisa, y el video abre su ventana simulada.
+ * completo y pulsable. Completo, se queda visible el resto del video y en el bucle. No abre ninguna URL
+ * (el servidor ya no la envía): al pulsarlo solo avisa, y el video abre su ventana simulada.
  */
 class BarraDeEnlace {
   static INICIO_S = 8;

@@ -23,7 +23,7 @@ const FUNCION = "feed-videos";
 const COLUMNAS = [
   "id", "descripcion", "usuario", "foto_perfil_ruta", "sonido_nombre", "sonido_autor", "portada_sonido_ruta",
   "publicado_en", "me_gusta_num", "comentarios_num", "guardados_num",
-  "enlace_activo", "enlace_texto", "enlace_url", "enlace_color",
+  "enlace_activo", "enlace_texto", "enlace_color", // sin enlace_url: el botón solo abre una ventana simulada
 ].join(",");
 const COLUMNAS_COMENTARIO = ["usuario", "texto", "foto_perfil_ruta", "color", "creado_en"] as const;
 const MAX_COMENTARIOS = 50;
