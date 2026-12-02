@@ -6,7 +6,8 @@
 // creado_en, sin ids. En la etapa "evaluacion", igual pero de orden_evaluacion y con solo { id } por video
 // (lo único que hace falta para pedir su firma): sin contadores, comentarios, enlace ni nada que revele
 // origen o tipo; posicion y total son los de la evaluación. Si el actual no está disponible, la lista va
-// vacía. En cualquier otra etapa la lista va vacía (posicion y total, los de la fase a ciegas). Con
+// vacía. precarga trae solo { id } del N+2 (si existe y está publicado), para descargarlo en segundo plano: sin
+// datos de pantalla; el feed nunca lo muestra hasta que sea el actual. En cualquier otra etapa la lista va vacía (posicion y total, los de la fase a ciegas). Con
 // ?accion=solo_verificar solo valida el pase y responde 204 sin datos. No revisa abierto_hasta: cerrar el
 // acceso solo impide entradas nuevas.
 import { Entorno, type LectorEntorno } from "../_shared/entorno.ts";
@@ -69,22 +70,25 @@ export async function manejar(peticion: Request, leer: LectorEntorno): Promise<R
     const fase = FaseDeVideos.de(progreso);
     const evaluacion = fase === FaseDeVideos.EVALUACION;
     const ids = fase ? fase.visibles(progreso) : [];
-    const filas = ids.length
-      ? await servicio.consultar("videos", { select: evaluacion ? "id" : COLUMNAS, publicado: "eq.true", id: `in.(${ids.join(",")})` })
+    const adelante = fase ? fase.soloPrecarga(progreso) : [];
+    const todos = [...ids, ...adelante];
+    const filas = todos.length
+      ? await servicio.consultar("videos", { select: evaluacion ? "id" : COLUMNAS, publicado: "eq.true", id: `in.(${todos.join(",")})` })
       : [];
     // En el orden guardado y solo los pedidos; si falta el actual, no se entrega ninguno.
     const porId = new Map(filas.map((f) => [String(f.id).toLowerCase(), f]));
     const visibles = porId.has(ids[0]) ? ids.filter((id) => porId.has(id)) : [];
+    const precarga = visibles.length ? adelante.filter((id) => porId.has(id)).map((id) => ({ id })) : [];
     const { posicion, total } = (fase ?? FaseDeVideos.CIEGA).avance(progreso);
     if (evaluacion) {
-      return canal.json(200, { etapa: progreso.etapa, posicion, total, videos: visibles.map((id) => ({ id })) });
+      return canal.json(200, { etapa: progreso.etapa, posicion, total, videos: visibles.map((id) => ({ id })), precarga });
     }
     // Una consulta por video con su propio límite: ningún video se queda sin sus comentarios.
     const conComentarios = await Promise.all(visibles.map((id) => porId.get(id)!).map(async (v) => ({
       ...v,
       comentarios: typeof v.id === "string" ? await comentariosDe(servicio, v.id) : [],
     })));
-    return canal.json(200, { etapa: progreso.etapa, posicion, total, videos: conComentarios });
+    return canal.json(200, { etapa: progreso.etapa, posicion, total, videos: conComentarios, precarga });
   } catch (e) {
     CanalHttp.registrarError(FUNCION, e);
     return canal.json(503, { error: "servicio_no_disponible" });

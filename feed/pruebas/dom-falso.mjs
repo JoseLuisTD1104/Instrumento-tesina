@@ -32,7 +32,7 @@ export function cargarFeed() {
     addEventListener() {},
   };
   const contexto = vm.createContext({
-    window: { top: {}, self: {} }, document: documento, URL, setTimeout, clearTimeout,
+    window: { top: {}, self: {} }, document: documento, URL, setTimeout, clearTimeout, AbortController,
     console: { ...console, error: (m) => consola.push(String(m)), log: (m) => consola.push(String(m)) },
   });
   vm.runInContext(readFileSync(new URL("../feed.js", import.meta.url), "utf8"), contexto, { filename: "feed.js" });

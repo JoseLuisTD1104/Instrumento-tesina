@@ -180,6 +180,7 @@ class VigilanteDeSesion {
 class FeedRepositorio {
   static RUTA_IMAGEN = /^(perfiles|portadas|comentarios)\/[0-9a-f-]{36}\.(png|jpg|webp)$/;
   static MAX_VIDEOS = 2;
+  static MAX_PRECARGA = 1; // solo el N+2 (el N+1 ya viene en videos)
   static MAX_ELEMENTOS = 50;
   static PATRON_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -197,12 +198,18 @@ class FeedRepositorio {
     return { etapa: datos.etapa, posicion: datos.posicion, total: datos.total };
   }
 
-  /** { etapa, posicion, total, videos }: en la fase a ciegas y la evaluación, solo el video actual y el siguiente. */
+  /**
+   * { etapa, posicion, total, videos, precarga }: en la fase a ciegas y la evaluación, solo el video actual y
+   * el siguiente; precarga, solo los ids que se descargan en segundo plano sin mostrarse (el N+2). Una
+   * precarga mal formada se ignora: nunca impide ver el feed.
+   */
   async estado() {
     const datos = await this.#funciones.llamar("feed-videos", { metodo: "GET", pase: this.#pase });
     const avance = FeedRepositorio.#avance(datos);
     if (!Array.isArray(datos.videos) || datos.videos.length > FeedRepositorio.MAX_VIDEOS) throw new Error("videos");
-    return { ...avance, videos: datos.videos };
+    const precarga = Array.isArray(datos.precarga) && datos.precarga.length <= FeedRepositorio.MAX_PRECARGA
+      && datos.precarga.every((v) => FeedRepositorio.PATRON_ID.test(v?.id ?? "")) ? datos.precarga.map((v) => v.id.toLowerCase()) : [];
+    return { ...avance, videos: datos.videos, precarga };
   }
 
   /**
@@ -1196,13 +1203,223 @@ class VentanaSimulada {
 }
 
 /**
- * Un video del feed: pide su URL firmada, la renueva al caducar, bloquea menús y descargas y mide su
- * visualización mientras es el actual.
+ * Cuántos videos se precargan por delante según la conexión (Network Information API, si existe): 2 (N+1 y
+ * N+2) con buena conexión; 1 si es lenta (2g/3g, menos de 2 Mbps o ahorro de datos). Sin la API (p. ej., Safari
+ * y Firefox) se asume buena. `lenta` también apaga la descarga extra que solo sirve para la evaluación.
  */
+class PoliticaDePrecarga {
+  static TIPOS_LENTOS = new Set(["slow-2g", "2g", "3g"]);
+  static MBPS_MINIMO = 2;
+
+  #conexion;
+
+  constructor(conexion = globalThis.navigator?.connection ?? null) {
+    this.#conexion = conexion;
+  }
+
+  get lenta() {
+    const c = this.#conexion;
+    if (!c) return false;
+    return c.saveData === true || PoliticaDePrecarga.TIPOS_LENTOS.has(c.effectiveType)
+      || (typeof c.downlink === "number" && c.downlink > 0 && c.downlink < PoliticaDePrecarga.MBPS_MINIMO);
+  }
+
+  get adelante() { return this.lenta ? 1 : 2; }
+}
+
 /**
- * Un video del feed. Con `soloVideo` (evaluación) queda solo el reproductor con pausa y silencio: sin datos
- * de la cuenta, descripción, contadores, comentarios, guardar, compartir, "…", seguir ni enlace, y sin
- * registrar interacciones (metricas null).
+ * Copias de los videos ya descargados en ESTA sesión, solo en memoria: un Blob por video_id servido con una
+ * URL blob: local. Nada va a disco permanente (sin Cache API, IndexedDB ni almacenamiento; la descarga va con
+ * cache: "no-store") y todo se suelta al cerrar la sesión o terminar la evaluación. El archivo es el mismo que
+ * sirve Storage, byte por byte: no se recomprime ni se cambia la calidad. Con un tope de memoria total y por
+ * video; si se pasa, se suelta el más antiguo. descargar() nunca lanza: si falla, no queda copia y el video se
+ * carga al momento con su URL firmada.
+ */
+class AlmacenDeVideos {
+  static MAX_BYTES_VIDEO = 150 * 1024 * 1024;
+  static MAX_BYTES_TOTAL = 400 * 1024 * 1024;
+
+  #copias = new Map(); // id → { url, bytes }; el orden de inserción es la antigüedad
+  #descargas = new Map(); // id → { control: AbortController, promesa }
+  #bytes = 0;
+  #pedir;
+  #crearUrl;
+  #soltarUrl;
+
+  constructor({ pedir = (url, opciones) => globalThis.fetch(url, opciones), crearUrl = (b) => URL.createObjectURL(b),
+    soltarUrl = (u) => URL.revokeObjectURL(u) } = {}) {
+    this.#pedir = pedir;
+    this.#crearUrl = crearUrl;
+    this.#soltarUrl = soltarUrl;
+  }
+
+  get bytes() { return this.#bytes; }
+
+  tiene(id) { return this.#copias.has(id); }
+
+  descargando(id) { return this.#descargas.has(id); }
+
+  /** URL blob: de la copia completa, o null. Usarla la marca como la más reciente. */
+  url(id) {
+    const copia = this.#copias.get(id);
+    if (!copia) return null;
+    this.#copias.delete(id);
+    this.#copias.set(id, copia);
+    return copia.url;
+  }
+
+  /** Descarga completa del video con su URL firmada. true si quedó la copia. Una sola descarga por id. */
+  descargar(id, urlFirmada) {
+    if (this.#copias.has(id)) return Promise.resolve(true);
+    const enCurso = this.#descargas.get(id);
+    if (enCurso) return enCurso.promesa;
+    const control = new AbortController();
+    const promesa = this.#traer(id, urlFirmada, control.signal)
+      .catch(() => false)
+      .finally(() => { if (this.#descargas.get(id)?.control === control) this.#descargas.delete(id); });
+    this.#descargas.set(id, { control, promesa });
+    return promesa;
+  }
+
+  /** Detiene la descarga de ese video (p. ej., para no competir con su reproducción en una conexión lenta). */
+  cancelar(id) {
+    this.#descargas.get(id)?.control.abort();
+    this.#descargas.delete(id);
+  }
+
+  /** La copia no se pudo reproducir: se suelta y ese video vuelve a su URL firmada. */
+  descartar(id) {
+    const copia = this.#copias.get(id);
+    if (!copia) return;
+    this.#copias.delete(id);
+    this.#bytes -= copia.bytes;
+    this.#soltarUrl(copia.url);
+  }
+
+  /** Cancela todo y suelta todas las copias (cierre de sesión: otro participante puede usar el equipo). */
+  vaciar() {
+    for (const { control } of this.#descargas.values()) control.abort();
+    this.#descargas.clear();
+    for (const id of [...this.#copias.keys()]) this.descartar(id);
+    this.#bytes = 0;
+  }
+
+  async #traer(id, url, senal) {
+    const r = await this.#pedir(url, { signal: senal, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+    if (!r.ok) { r.body?.cancel?.(); return false; }
+    const largo = Number(r.headers.get("Content-Length"));
+    if (largo > AlmacenDeVideos.MAX_BYTES_VIDEO) { r.body?.cancel?.(); return false; }
+    const blob = await r.blob();
+    if (senal.aborted || !blob.size || blob.size > AlmacenDeVideos.MAX_BYTES_VIDEO) return false;
+    this.#guardar(id, blob);
+    return true;
+  }
+
+  #guardar(id, blob) {
+    this.descartar(id);
+    while (this.#copias.size && this.#bytes + blob.size > AlmacenDeVideos.MAX_BYTES_TOTAL) {
+      this.descartar(this.#copias.keys().next().value);
+    }
+    this.#copias.set(id, { url: this.#crearUrl(blob), bytes: blob.size });
+    this.#bytes += blob.size;
+  }
+}
+
+/**
+ * De dónde sale cada video del feed. paraReproducir(id) da la copia local si ya está completa (arranca al
+ * instante y, en la evaluación, no se vuelve a descargar) y si no, la URL firmada (streaming, como siempre).
+ * programar() precarga en segundo plano, de uno en uno para no quitarle ancho de banda al que se ve: primero
+ * el N+1, luego el N+2 (solo con buena conexión) y al final el actual (para reutilizarlo en la evaluación).
+ * Solo pide firmas de ids que dio el servidor y "video-firmado" solo firma el actual, el N+1 y el N+2 del
+ * propio orden del participante; una copia jamás se muestra si su video no es el actual. Cualquier falla de la
+ * precarga se ignora: el video se carga al momento.
+ */
+class FuenteDeVideos {
+  static MARGEN_FIRMA_MS = 20_000;
+
+  #repo;
+  #almacen;
+  #politica;
+  #firmas = new Map(); // id → { url, venceEn }
+  #cola = [];
+  #trabajando = false;
+  #generacion = 0; // cambia al cerrar: lo que estaba en vuelo ya no guarda nada
+
+  constructor(repo, almacen = new AlmacenDeVideos(), politica = new PoliticaDePrecarga()) {
+    this.#repo = repo;
+    this.#almacen = almacen;
+    this.#politica = politica;
+  }
+
+  /** { url, venceEn, local }: copia local completa o URL firmada. Lanza solo si no se pudo firmar. */
+  async paraReproducir(id, { sinCopia = false } = {}) {
+    const local = sinCopia ? null : this.#almacen.url(id);
+    if (local) return { url: local, venceEn: Infinity, local: true };
+    // En una conexión lenta la descarga en segundo plano de este mismo video le quitaría ancho de banda.
+    if (this.#politica.lenta) this.#almacen.cancelar(id);
+    return { ...(await this.#firma(id)), local: false };
+  }
+
+  /** La copia local de ese video falló al reproducirse: se suelta y se usa la URL firmada. */
+  descartarCopia(id) { this.#almacen.descartar(id); }
+
+  /** siguientes: [N+1, N+2] en orden (los que haya); actual: el que se está viendo. Reemplaza la cola. */
+  programar(siguientes, actual = null) {
+    const cola = siguientes.filter(Boolean).slice(0, this.#politica.adelante);
+    if (actual && !this.#politica.lenta) cola.push(actual);
+    this.#cola = [...new Set(cola)].filter((id) => !this.#almacen.tiene(id));
+    this.#trabajar();
+  }
+
+  /** Deja de precargar lo pendiente (las copias ya hechas se conservan para la evaluación). */
+  pausar() { this.#cola = []; }
+
+  /** Suelta todo: copias, descargas y firmas. */
+  cerrar() {
+    this.#generacion++;
+    this.#cola = [];
+    this.#firmas.clear();
+    this.#almacen.vaciar();
+  }
+
+  async #trabajar() {
+    if (this.#trabajando) return;
+    this.#trabajando = true;
+    const generacion = this.#generacion;
+    try {
+      while (this.#cola.length && generacion === this.#generacion) {
+        const id = this.#cola.shift();
+        if (this.#almacen.tiene(id)) continue;
+        try {
+          const firma = await this.#firma(id);
+          if (generacion !== this.#generacion) break;
+          await this.#almacen.descargar(id, firma.url); // cerrar() la aborta: no guarda nada
+        } catch {
+          // Sin firma (ya no le toca, red o pase): no se precarga; si llega a verse, se carga al momento.
+        }
+      }
+    } finally {
+      this.#trabajando = false;
+      if (this.#cola.length) this.#trabajar(); // se programó algo nuevo mientras terminaba (p. ej., tras cerrar)
+    }
+  }
+
+  /** Firma vigente (con margen) de ese video; la comparten la precarga y el reproductor. */
+  async #firma(id) {
+    const guardada = this.#firmas.get(id);
+    if (guardada && guardada.venceEn - Date.now() > FuenteDeVideos.MARGEN_FIRMA_MS) return guardada;
+    const generacion = this.#generacion;
+    const nueva = await this.#repo.urlVideo(id);
+    if (generacion === this.#generacion) this.#firmas.set(id, nueva);
+    return nueva;
+  }
+}
+
+/**
+ * Un video del feed: toma su fuente de FuenteDeVideos (copia local precargada o URL firmada, que renueva al
+ * caducar), bloquea menús y descargas y mide su visualización mientras es el actual. Con `soloVideo`
+ * (evaluación) queda solo el reproductor con pausa y silencio: sin datos de la cuenta, descripción, contadores,
+ * comentarios, guardar, compartir, "…", seguir ni enlace, y sin registrar interacciones (metricas null).
  */
 class VideoDelFeed {
   static MARGEN_MS = 20_000; // se pide una URL nueva si a la actual le quedan menos de 20 s
@@ -1220,7 +1437,9 @@ class VideoDelFeed {
   #aviso;
   #progreso;
   #medidor;
-  #firma = null;
+  #fuente;
+  #firma = null; // { url, venceEn, local }
+  #sinCopia = false; // la copia local falló: solo URL firmada
   #pidiendo = null;
   #reintentos = 0;
   #activo = false;
@@ -1228,8 +1447,10 @@ class VideoDelFeed {
   #destruido = false;
   raiz;
 
-  constructor(repo, datos, feed, metricas, { soloVideo = false } = {}) {
+  /** fuente: FuenteDeVideos (copia local o URL firmada); sin ella, siempre la URL firmada de `repo`. */
+  constructor(repo, datos, feed, metricas, { soloVideo = false, fuente = null } = {}) {
     this.#repo = repo;
+    this.#fuente = fuente;
     this.#datos = datos;
     this.#feed = feed;
     this.#metricas = metricas;
@@ -1275,9 +1496,12 @@ class VideoDelFeed {
     return medicion;
   }
 
-  /** Precarga la URL del siguiente video para que empiece sin espera. */
+  /**
+   * El siguiente (oculto): con FuenteDeVideos los bytes los descarga ella en segundo plano, así que aquí no se
+   * pone src (sería una segunda descarga del mismo archivo). Sin fuente, como antes: URL firmada y preload.
+   */
   async precargar() {
-    if (!this.#activo) await this.#asegurarFuente(false);
+    if (!this.#activo && !this.#fuente) await this.#asegurarFuente(false);
   }
 
   /** Al salir de pantalla o cerrarse la sesión: detiene el video, suelta su URL firmada y lo quita. */
@@ -1460,7 +1684,9 @@ class VideoDelFeed {
     this.#pidiendo = (async () => {
       try {
         const segundo = this.#video.currentTime || 0;
-        this.#firma = await this.#repo.urlVideo(this.#datos.id);
+        this.#firma = this.#fuente
+          ? await this.#fuente.paraReproducir(this.#datos.id, { sinCopia: this.#sinCopia })
+          : { ...(await this.#repo.urlVideo(this.#datos.id)), local: false };
         if (this.#destruido) { this.#firma = null; return; } // la sesión se cerró mientras se firmaba
         this.#video.preload = "auto";
         this.#video.src = this.#firma.url; // solo en el atributo src del reproductor, nunca en texto ni enlaces
@@ -1480,9 +1706,12 @@ class VideoDelFeed {
   }
 
   async #recuperar() {
+    if (this.#destruido) return;
     if (!this.#activo && !this.#video.getAttribute("src")) return;
     if (this.#reintentos >= 3) { this.#mostrarAviso("No se pudo reproducir este video. Recarga la página."); return; }
     this.#reintentos++;
+    // Si falló la copia local (p. ej., el navegador no reproduce blob:), ese video sigue con su URL firmada.
+    if (this.#firma?.local) { this.#sinCopia = true; this.#fuente?.descartarCopia(this.#datos.id); }
     this.#firma = null;
     await this.#nuevaFirma();
     if (this.#activo) this.#reproducir();
@@ -1509,12 +1738,14 @@ class VideoDelFeed {
  * se manda a `registrar` y el siguiente se muestra cuando el servidor confirma; luego se pide a "feed-videos"
  * el que sigue. Si algo falla tras los reintentos, solo se muestra un mensaje genérico.
  * Las subclases conectan su forma de avanzar (conectar) y pueden reaccionar a cada video nuevo (alMostrar)
- * y al fallo (alFallar).
+ * y al fallo (alFallar). Con cada estado del servidor se programa la precarga en segundo plano (FuenteDeVideos):
+ * el N+1, el N+2 si la conexión es buena y el actual, para reutilizarlo en la evaluación.
  */
 class SecuenciaDeVideos {
   static MENSAJE_FALLO = "Algo salió mal. Recarga la página.";
 
   #repo;
+  #fuente;
   #etapa;
   #registrar;
   #metricas;
@@ -1537,10 +1768,12 @@ class SecuenciaDeVideos {
   /**
    * fase: { etapa, registrar(cuerpo) → avance, metricas (EnviadorDeInteracciones o null), soloVideo,
    * contenedor, estado, espera, boton }. avisos: { alPerderPase, alFaltarRegistro, alTerminar }.
+   * fuente: FuenteDeVideos compartida por las dos fases (la evaluación reutiliza lo descargado), o null.
    */
   constructor(repo, { etapa, registrar, metricas = null, soloVideo = false, contenedor, estado, espera, boton },
-    { alPerderPase, alFaltarRegistro, alTerminar }) {
+    { alPerderPase, alFaltarRegistro, alTerminar }, fuente = null) {
     this.#repo = repo;
+    this.#fuente = fuente;
     this.#etapa = etapa;
     this.#registrar = registrar;
     this.#metricas = metricas;
@@ -1571,6 +1804,7 @@ class SecuenciaDeVideos {
     this.#actual = this.#crear(actual);
     this.#mostrar(this.#actual, false, estado);
     if (siguiente) this.#ponerSiguiente(this.#crear(siguiente));
+    this.#precargar(estado, actual.id);
     this.conectar();
   }
 
@@ -1593,6 +1827,7 @@ class SecuenciaDeVideos {
     this.#terminado = true;
     this.#metricas?.detener();
     this.#escuchas.abort();
+    this.#fuente?.pausar();
     this.#quitarVideos();
     this.#estado.textContent = "Cargando videos…";
     this.#estado.setAttribute("role", "status");
@@ -1658,7 +1893,7 @@ class SecuenciaDeVideos {
   }
 
   #crear(datos) {
-    const video = new VideoDelFeed(this.#repo, datos, this, this.#metricas, { soloVideo: this.#soloVideo });
+    const video = new VideoDelFeed(this.#repo, datos, this, this.#metricas, { soloVideo: this.#soloVideo, fuente: this.#fuente });
     video.aplicarSonido(this.#conSonido);
     video.raiz.hidden = true;
     this.#contenedor.append(video.raiz);
@@ -1695,9 +1930,15 @@ class SecuenciaDeVideos {
       const [actual, siguiente] = estado.videos;
       if (estado.etapa !== this.#etapa || actual?.id !== idActual || !siguiente) throw new Error("siguiente");
       this.#ponerSiguiente(this.#crear(siguiente));
+      this.#precargar(estado, idActual);
     } catch (e) {
       if (e instanceof ErrorSinPase && !this.#terminado) this.perderPase();
     }
+  }
+
+  /** Solo ids que mandó el servidor para esta posición: [N+1] de videos y [N+2] de precarga. */
+  #precargar(estado, idActual) {
+    this.#fuente?.programar([estado.videos[1]?.id, ...(estado.precarga ?? [])], idActual);
   }
 
   /** Error sin detalles técnicos: se quitan los videos y no se puede seguir sin recargar. */
@@ -1729,7 +1970,7 @@ class FeedACiegas extends SecuenciaDeVideos {
   #botonSiguiente = document.getElementById("nav-siguiente");
   #toque = null;
 
-  constructor(repo, avisos) {
+  constructor(repo, avisos, fuente = null) {
     super(repo, {
       etapa: "ciega",
       registrar: (cuerpo) => repo.registrarVisualizacion(cuerpo),
@@ -1738,7 +1979,7 @@ class FeedACiegas extends SecuenciaDeVideos {
       estado: document.getElementById("feed-estado"),
       espera: document.getElementById("feed-espera"),
       boton: document.getElementById("nav-siguiente"),
-    }, avisos);
+    }, avisos, fuente);
   }
 
   /** Dentro de un panel, menú o ventana, los gestos son de esa capa (p. ej., desplazar comentarios). */
@@ -1880,7 +2121,7 @@ class EvaluacionDeVideos extends SecuenciaDeVideos {
   #boton = document.getElementById("evaluacion-siguiente");
   #escala;
 
-  constructor(repo, avisos) {
+  constructor(repo, avisos, fuente = null) {
     super(repo, {
       etapa: "evaluacion",
       registrar: (cuerpo) => repo.registrarEvaluacion(cuerpo),
@@ -1889,7 +2130,7 @@ class EvaluacionDeVideos extends SecuenciaDeVideos {
       estado: document.getElementById("evaluacion-estado"),
       espera: document.getElementById("evaluacion-espera"),
       boton: document.getElementById("evaluacion-siguiente"),
-    }, avisos);
+    }, avisos, fuente);
     this.#escala = new EscalaDeSeguridad(document.getElementById("evaluacion-escala"), () => this.#pintarBoton());
   }
 
@@ -2406,6 +2647,7 @@ class AppFeed {
   #fin;
   #pase = null;
   #repo = null;
+  #videos = null; // FuenteDeVideos de la sesión: copias en memoria compartidas por la fase a ciegas y la evaluación
   #pagina = null;
   #vigilante = null;
   #comenzando = false;
@@ -2457,6 +2699,8 @@ class AppFeed {
   #abrirSesion(pase) {
     this.#pase = pase;
     this.#repo = new FeedRepositorio(this.#funciones, pase);
+    this.#videos?.cerrar();
+    this.#videos = new FuenteDeVideos(this.#repo);
     this.#vigilante = new VigilanteDeSesion(this.#funciones, pase, () => this.#cerrarSesion());
     this.#vigilante.iniciar();
   }
@@ -2572,7 +2816,7 @@ class AppFeed {
       alPerderPase: () => this.#cerrarSesion(),
       alFaltarRegistro: () => this.#volverARegistro(),
       alTerminar: () => { this.#ocultarPantallas(); this.#mostrarContenido(); },
-    });
+    }, this.#videos);
     this.#pagina.iniciar(estado);
   }
 
@@ -2583,8 +2827,9 @@ class AppFeed {
     this.#pagina = new EvaluacionDeVideos(this.#repo, {
       alPerderPase: () => this.#cerrarSesion(),
       alFaltarRegistro: () => this.#volverARegistro(),
-      alTerminar: () => { this.#ocultarPantallas(); this.#mostrarContenido(); },
-    });
+      // Ya no hay más videos: se suelta la memoria de las copias.
+      alTerminar: () => { this.#ocultarPantallas(); this.#videos?.cerrar(); this.#mostrarContenido(); },
+    }, this.#videos);
     this.#pagina.iniciar(estado);
   }
 
@@ -2632,6 +2877,8 @@ class AppFeed {
     this.#vigilante?.detener();
     this.#vigilante = null;
     this.#ocultarPantallas();
+    this.#videos?.cerrar(); // otro participante puede usar el mismo equipo: no queda ninguna copia
+    this.#videos = null;
     this.#registro.limpiar();
     this.#registro.ocultar();
     this.#acceso.mostrar(AppFeed.AVISO_SESION_CERRADA);

@@ -55,10 +55,13 @@ type Recorrido = { orden: string[]; posicion: number };
 
 /**
  * Una fase de videos de un solo sentido (a ciegas o evaluación). Qué videos puede ver el participante:
- * el actual y el siguiente de esa fase, nunca otros.
+ * el actual y el siguiente de esa fase, nunca otros. Para precargar en segundo plano también se puede firmar
+ * el que sigue al siguiente (N+2), siempre de su propio orden y hacia adelante: nunca uno ya pasado, uno de
+ * otro participante ni uno más lejano.
  */
 export class FaseDeVideos {
   static VISIBLES = 2;
+  static PRECARGABLES = 3;
   static CIEGA = new FaseDeVideos("ciega", (p) => ({ orden: p.orden, posicion: p.posicion }));
   static EVALUACION = new FaseDeVideos("evaluacion", (p) => ({ orden: p.ordenEvaluacion ?? [], posicion: p.posicionEvaluacion }));
 
@@ -85,6 +88,18 @@ export class FaseDeVideos {
     if (p.etapa !== this.etapa) return [];
     const { orden, posicion } = this.#recorrido(p);
     return orden.slice(posicion, posicion + FaseDeVideos.VISIBLES);
+  }
+
+  /** Lo que se puede firmar: el actual, el siguiente y el N+2 (solo para precarga). */
+  precargables(p: Progreso): string[] {
+    if (p.etapa !== this.etapa) return [];
+    const { orden, posicion } = this.#recorrido(p);
+    return orden.slice(posicion, posicion + FaseDeVideos.PRECARGABLES);
+  }
+
+  /** Solo los que se precargan sin mostrarse aún (el N+2). */
+  soloPrecarga(p: Progreso): string[] {
+    return this.precargables(p).slice(FaseDeVideos.VISIBLES);
   }
 
   /** Posición y total de esta fase (lo único que se informa al participante). */
