@@ -346,7 +346,7 @@ export class ArmadorDeBase {
 /** Enciende las tres marcas de exclusión. No quita ninguna fila: eso lo decide la interfaz. */
 export class MarcadorDeExclusiones {
   /** Etapas posteriores a la evaluación (paso 9): quien está en una de ellas terminó la escala 1–6. */
-  static ETAPAS_P9_TERMINADO: ReadonlySet<Etapa> = new Set<Etapa>(["exposicion", "resultado", "fin"]);
+  static ETAPAS_P9_TERMINADO: ReadonlySet<Etapa> = new Set<Etapa>(["exposicion", "abierta", "resultado", "fin"]);
 
   static marcar(filas: FilaBase[], videoDeFila: string[], l: Lecturas): void {
     const conocidos = new Set(l.conoce.filter((c) => c.conoce).map((c) => `${c.codigo}|${c.actor}`));

@@ -8,7 +8,7 @@ import { ClienteRest } from "./supabase.ts";
 const TABLA = "progreso_participante";
 
 export const ETAPAS = [
-  "instruccion", "ciega", "conoce", "convencio", "revelacion", "memoria", "evaluacion", "exposicion", "resultado", "fin",
+  "instruccion", "ciega", "conoce", "convencio", "revelacion", "memoria", "evaluacion", "exposicion", "abierta", "resultado", "fin",
 ] as const;
 export type Etapa = typeof ETAPAS[number];
 

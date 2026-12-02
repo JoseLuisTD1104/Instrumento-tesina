@@ -1,6 +1,6 @@
 // Edge Function "responder-etapa" (pública con pase). Solo POST con JSON de máx. 4 KB y el pase, verificado
 // igual que feed-videos (401 / 403 falta_registro). Cuerpo { etapa, marcados: [uuid], ninguno: boolean }
-// (en "revelacion", solo { etapa }; en "exposicion", { etapa, si }). Solo vale si etapa es la etapa actual del participante:
+// (en "revelacion", solo { etapa }; en "exposicion", { etapa, si }; en "abierta", { etapa, texto }). Solo vale si etapa es la etapa actual del participante:
 // "conoce", "convencio" y "memoria" validan y guardan con los mismos videos que mostró contenido-etapa: los
 // publicados en este momento (PantallasDeVideos), nunca uno no publicado.
 // - "conoce": marcados ⊆ actores de esos videos; una fila por actor en respuestas_conoce → "convencio".
@@ -12,7 +12,11 @@
 //   guarda orden_evaluacion (los ids de orden_ciego mezclados con Fisher-Yates y crypto.getRandomValues,
 //   repetido hasta que difiera de orden_ciego si hay 2 o más) y posicion_evaluacion = 0.
 // - "exposicion": cuerpo { etapa, si: boolean }; guarda deepfakes_previos en perfil_participante (solo si
-//   seguía sin responder) → "resultado".
+//   seguía sin responder) → "abierta".
+// - "abierta": cuerpo { etapa, texto: string | null }; pregunta abierta opcional (TextoAbierto): se recorta,
+//   vacío → NULL, más de 500 caracteres → 400. Guarda solo perfil_participante.respuesta_abierta de su código
+//   → "resultado". El resultado individual solo se calcula en "resultado": no se ve antes de contestar esto.
+//   El texto nunca va a logs ni a respuestas de error.
 // Sin duplicados; marcados vacío ⇔ ninguno true. Las filas se insertan en una sola sentencia (la clave
 // primaria impide una segunda inserción) y la etapa avanza con una actualización condicionada a la etapa
 // anterior; si no avanza, se borran las filas insertadas. Cualquier otra cosa: rechazo genérico.
@@ -72,6 +76,12 @@ export class ContestadorDeEtapa {
         if (!(await perfil.guardarDeepfakesPrevios(codigo, si))) throw new ErrorConflicto("deepfakes_previos_respondido");
       };
       deshacer = () => perfil.borrarDeepfakesPrevios(codigo);
+    } else if (desde === "abierta") {
+      const perfil = new RegistroDePerfil(this.#servicio);
+      insertar = () => perfil.guardarRespuestaAbierta(codigo, respuesta.texto);
+      // No se deshace: si la etapa no avanzó porque otra petición simultánea ya lo hizo, borrar pisaría la suya;
+      // si falló por la red, el participante sigue en "abierta" y su siguiente envío la sobrescribe.
+      deshacer = async () => {};
     } else if (desde === "conoce") {
       // Las mismas tarjetas que mostró contenido-etapa (videos publicados con actor): nada que no se vio.
       const actores = actoresVisiblesDe(await new PantallasDeVideos(this.#servicio).de(codigo, progreso.orden));

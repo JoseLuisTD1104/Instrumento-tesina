@@ -1,6 +1,8 @@
 // Edge Function "avanzar-etapa" (pública con pase). Con { accion: "comenzar" } pasa al participante de la
 // etapa "instruccion" a "ciega" con una actualización condicionada (solo si sigue en "instruccion") y
-// responde 204 sin cuerpo. Cualquier otro cuerpo o etapa recibe el mismo rechazo genérico.
+// responde 204 sin cuerpo. Cualquier otro cuerpo o etapa recibe el mismo rechazo genérico: no sirve para
+// saltarse ninguna pantalla (p. ej., la pregunta abierta) ni para volver atrás; esas etapas solo avanzan con
+// su respuesta, en responder-etapa.
 // Nunca se registran pases, códigos ni IPs.
 import { Entorno, type LectorEntorno } from "../_shared/entorno.ts";
 import { CanalHttp } from "../_shared/http.ts";

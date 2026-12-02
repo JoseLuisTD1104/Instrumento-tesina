@@ -2272,6 +2272,90 @@ class PantallaDeExposicion {
 }
 
 /**
+ * Reglas de la pregunta abierta, iguales a las del servidor (TextoAbierto en respuestas.ts): opcional, se
+ * recortan los espacios de los extremos, vacío → null y máximo 500 caracteres.
+ */
+class TextoAbierto {
+  static MAX_CARACTERES = 500;
+
+  /** { texto } normalizado (null si vacío) o null si pasa del máximo. */
+  static normalizar(valor) {
+    const recortado = String(valor ?? "").trim();
+    if ([...recortado].length > TextoAbierto.MAX_CARACTERES) return null;
+    return { texto: recortado === "" ? null : recortado };
+  }
+}
+
+/**
+ * Paso 10 b: pregunta abierta opcional, antes del resultado (que solo se calcula en la etapa siguiente).
+ * Campo de varias líneas con contador visible; "Continuar" funciona vacío y manda { etapa: "abierta", texto }.
+ * Lo escrito vive solo en el campo: nunca se guarda en el navegador ni se escribe en consola, y se borra al
+ * ocultar la pantalla.
+ */
+class PantallaAbierta {
+  static MENSAJE_LARGO = `Tu respuesta pasa de ${TextoAbierto.MAX_CARACTERES} caracteres. Acórtala, por favor.`;
+
+  #seccion = document.getElementById("abierta");
+  #pregunta = document.getElementById("abierta-pregunta");
+  #campo = document.getElementById("abierta-texto");
+  #contador = document.getElementById("abierta-contador");
+  #continuar = document.getElementById("abierta-continuar");
+  #error = document.getElementById("abierta-error");
+  #alContinuar;
+  #ocupado = false;
+
+  constructor(alContinuar) {
+    this.#alContinuar = alContinuar;
+    this.#campo.addEventListener("input", () => { this.mostrarError(""); this.#contar(); });
+    this.#continuar.addEventListener("click", () => this.#enviar());
+  }
+
+  mostrar() {
+    this.#campo.value = "";
+    this.#ocupado = false;
+    this.mostrarError("");
+    this.#contar();
+    this.#pintar();
+    this.#seccion.hidden = false;
+    this.#pregunta.focus();
+  }
+
+  ocultar() {
+    this.#seccion.hidden = true;
+    this.#campo.value = "";
+  }
+
+  ocupado(si) {
+    this.#ocupado = si;
+    this.#continuar.setAttribute("aria-busy", String(si));
+    this.#pintar();
+  }
+
+  mostrarError(texto) {
+    this.#error.textContent = texto;
+    this.#error.hidden = !texto;
+  }
+
+  #contar() {
+    const n = [...this.#campo.value].length;
+    this.#contador.textContent = `${n}/${TextoAbierto.MAX_CARACTERES}`;
+    this.#contador.dataset.lleno = String(n >= TextoAbierto.MAX_CARACTERES);
+  }
+
+  #pintar() {
+    this.#campo.disabled = this.#ocupado;
+    this.#continuar.disabled = this.#ocupado;
+  }
+
+  #enviar() {
+    if (this.#ocupado) return;
+    const abierto = TextoAbierto.normalizar(this.#campo.value);
+    if (!abierto) { this.mostrarError(PantallaAbierta.MENSAJE_LARGO); return; }
+    this.#alContinuar({ etapa: "abierta", texto: abierto.texto });
+  }
+}
+
+/**
  * Paso 11: el resultado individual que calculó el servidor ("Tu resultado: X aciertos de N.") y el
  * agradecimiento. Sin botones: es la pantalla final. Si ningún video tiene clasificación (total 0), solo el
  * agradecimiento. Nunca dice cuáles videos eran de IA.
@@ -2297,7 +2381,7 @@ class PantallaDeResultado {
 /**
  * Arranque y flujo: código → aviso y datos → (etapa que diga el servidor) instrucción → fase a ciegas →
  * reconocimiento → "¿harías lo que te pide?" → revelación → "¿cuáles eran deepfake?" → evaluación →
- * exposición previa a deepfakes → resultado (y "fin", si la persona que aplica la prueba la cierra).
+ * exposición previa a deepfakes → pregunta abierta → resultado (y "fin", si la persona que aplica la prueba la cierra).
  * Una sola pantalla a la vez y sin forma de regresar. Sin pase solo existe la pantalla de acceso; con pase,
  * el vigilante revisa la sesión todo el tiempo. La etapa nunca se guarda en el navegador: siempre se
  * pregunta a "feed-videos" (y su contenido a "contenido-etapa"), así que al recargar sigue donde iba.
@@ -2306,7 +2390,7 @@ class AppFeed {
   static AVISO_SESION_CERRADA = "Tu sesión se cerró";
   static MENSAJE_FALLO = "Algo salió mal. Recarga la página.";
   static MENSAJE_COMENZAR = "No se pudo continuar. Intenta de nuevo.";
-  static ETAPAS_CON_CONTENIDO = new Set(["conoce", "convencio", "revelacion", "memoria", "exposicion", "resultado"]);
+  static ETAPAS_CON_CONTENIDO = new Set(["conoce", "convencio", "revelacion", "memoria", "exposicion", "abierta", "resultado"]);
   static PANTALLAS_FEED = ["cabecera", "nav", "feed"];
 
   #funciones;
@@ -2317,6 +2401,7 @@ class AppFeed {
   #seleccion;
   #revelacion;
   #exposicion;
+  #abierta;
   #resultado = new PantallaDeResultado();
   #fin;
   #pase = null;
@@ -2336,6 +2421,7 @@ class AppFeed {
     this.#seleccion = new PantallaDeSeleccion((cuerpo) => this.#responder(this.#seleccion, cuerpo));
     this.#revelacion = new PantallaDeRevelacion(() => this.#responder(this.#revelacion, { etapa: "revelacion" }));
     this.#exposicion = new PantallaDeExposicion((cuerpo) => this.#responder(this.#exposicion, cuerpo));
+    this.#abierta = new PantallaAbierta((cuerpo) => this.#responder(this.#abierta, cuerpo));
     this.#fin = new PantallaDeMensaje("fin", { texto: "fin-texto" });
   }
 
@@ -2419,6 +2505,7 @@ class AppFeed {
     if (PantallaDeSeleccion.admite(etapa)) this.#seleccion.mostrar(etapa, contenido.elementos);
     else if (etapa === "revelacion") this.#revelacion.mostrar(contenido.segundos);
     else if (etapa === "exposicion") this.#exposicion.mostrar();
+    else if (etapa === "abierta") this.#abierta.mostrar();
     else if (etapa === "resultado") this.#resultado.mostrar(contenido.aciertos, contenido.total);
     else this.#continuar(); // la etapa ya es otra (p. ej., evaluación o fin): feed-videos decide la pantalla
   }
@@ -2508,6 +2595,7 @@ class AppFeed {
     this.#seleccion.ocultar();
     this.#revelacion.ocultar();
     this.#exposicion.ocultar();
+    this.#abierta.ocultar();
     this.#resultado.ocultar();
     this.#fin.ocultar();
   }

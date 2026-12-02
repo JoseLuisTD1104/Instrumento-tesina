@@ -33,7 +33,7 @@
 //     deepfakes_previos: boolean | null, // null = no llegó a responder
 //     excl_conoce_actor: boolean,     // por fila: respuestas_conoce.conoce = true para el actor de ese video
 //                                     // (videos.actor_id); false si el video no tiene actor
-//     excl_sesion_incompleta: boolean,// por participante: progreso_participante.etapa no es exposicion,
+//     excl_sesion_incompleta: boolean,// por participante: progreso_participante.etapa no es exposicion, abierta,
 //                                     // resultado ni fin (no terminó el paso 9) o no hay fila de progreso
 //     excl_retiro: boolean            // por participante: su código está en retiros_participante
 //   }]

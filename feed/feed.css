@@ -615,6 +615,17 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .pantalla-pregunta:focus-visible, #resultado-gracias:focus-visible, .resultado-cifra:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 6px; }
 .resultado-cifra { font-size: 22px; font-weight: 700; }
 .exposicion-opciones { display: flex; flex-wrap: wrap; gap: 12px; }
+.abierta-campo { display: flex; flex-direction: column; gap: 8px; }
+.abierta-etiqueta { font-size: 14px; color: var(--text-dim); }
+#abierta-texto {
+  width: 100%; min-height: 140px; resize: vertical; padding: 12px; border-radius: 10px;
+  border: 2px solid #3a3b42; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 1.45;
+}
+#abierta-texto:focus-visible { outline: none; border-color: var(--accent); }
+.abierta-pie { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.abierta-aviso { color: var(--text-dim); }
+.abierta-contador { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.abierta-contador[data-lleno="true"] { color: #ffb3c0; }
 .opcion-binaria {
   flex: 1 1 120px; min-height: 52px; padding: 12px 16px; border-radius: 10px;
   border: 2px solid #3a3b42; background: var(--bg); font-size: 17px; font-weight: 600;
